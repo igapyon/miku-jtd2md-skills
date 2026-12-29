@@ -3,14 +3,14 @@
   "product": "miku-jtd2md",
   "upstream": {
     "repository": "https://github.com/igapyon/miku-jtd2md",
-    "release": "v0.5.0",
+    "release": "v0.5.3",
     "commit": null,
     "sourceKind": "github-release"
   },
   "executable": {
-    "file": "miku-jtd2md-0.5.0.mjs",
-    "version": "0.5.0",
+    "file": "miku-jtd2md-0.5.3.mjs",
+    "version": "0.5.3",
     "role": "cli",
-    "sha256": "a24d0a708a05bf261e2650d6d108afbf1e82629cc86983850e77811f653ecabe"
+    "sha256": "93f38cdce62cab16c872a5a374b99f46fa2489390f3d3df02d34f187d2d00f73"
   }
 }

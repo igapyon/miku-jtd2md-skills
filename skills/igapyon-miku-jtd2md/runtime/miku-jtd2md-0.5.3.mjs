@@ -343,7 +343,7 @@ var require_cfb = __commonJS({
       CRC322.str = crc32_str;
       return CRC322;
     })();
-    var CFB4 = (function _CFB() {
+    var CFB5 = (function _CFB() {
       var exports2 = {};
       exports2.version = "1.2.2";
       function namecmp(l, r) {
@@ -732,7 +732,7 @@ var require_cfb = __commonJS({
       }
       function seed_cfb(cfb) {
         var nm = "Sh33tJ5";
-        if (CFB4.find(cfb, "/" + nm)) return;
+        if (CFB5.find(cfb, "/" + nm)) return;
         var p = new_buf(4);
         p[0] = 55;
         p[1] = p[3] = 50;
@@ -1843,7 +1843,7 @@ var require_cfb = __commonJS({
       function cfb_add(cfb, name, content, opts) {
         var unsafe = opts && opts.unsafe;
         if (!unsafe) init_cfb(cfb);
-        var file = !unsafe && CFB4.find(cfb, name);
+        var file = !unsafe && CFB5.find(cfb, name);
         if (!file) {
           var fpath = cfb.FullPaths[0];
           if (name.slice(0, fpath.length) == fpath) fpath = name;
@@ -1854,7 +1854,7 @@ var require_cfb = __commonJS({
           file = { name: filename(name), type: 2 };
           cfb.FileIndex.push(file);
           cfb.FullPaths.push(fpath);
-          if (!unsafe) CFB4.utils.cfb_gc(cfb);
+          if (!unsafe) CFB5.utils.cfb_gc(cfb);
         }
         file.content = content;
         file.size = content ? content.length : 0;
@@ -1867,7 +1867,7 @@ var require_cfb = __commonJS({
       }
       function cfb_del(cfb, name) {
         init_cfb(cfb);
-        var file = CFB4.find(cfb, name);
+        var file = CFB5.find(cfb, name);
         if (file) {
           for (var j = 0; j < cfb.FileIndex.length; ++j) if (cfb.FileIndex[j] == file) {
             cfb.FileIndex.splice(j, 1);
@@ -1879,7 +1879,7 @@ var require_cfb = __commonJS({
       }
       function cfb_mov(cfb, old_name, new_name) {
         init_cfb(cfb);
-        var file = CFB4.find(cfb, old_name);
+        var file = CFB5.find(cfb, old_name);
         if (file) {
           for (var j = 0; j < cfb.FileIndex.length; ++j) if (cfb.FileIndex[j] == file) {
             cfb.FileIndex[j].name = filename(new_name);
@@ -1915,7 +1915,7 @@ var require_cfb = __commonJS({
       return exports2;
     })();
     if (typeof __require !== "undefined" && typeof module !== "undefined" && typeof DO_NOT_EXPORT_CFB === "undefined") {
-      module.exports = CFB4;
+      module.exports = CFB5;
     }
   }
 });
@@ -2002,10 +2002,11 @@ function addFrontMatter(markdown, input, pkg) {
   ].join("\n");
   return metadata + markdown;
 }
-function formatSummary(markdown, warnings) {
+function formatSummary(markdown, warnings, notices) {
   return [
     "markdownBytes: " + Buffer.byteLength(markdown),
     "warnings: " + warnings.length,
+    ...notices.map((message) => "Notice: " + message),
     ...warnings.map((message) => "Warning: " + message),
     ""
   ].join("\n");
@@ -2057,7 +2058,115 @@ async function writeOutputFiles({ assetsDir, output, summaryPath, markdown, repo
 }
 
 // dist/index.js
-var import_cfb3 = __toESM(require_cfb(), 1);
+var import_cfb4 = __toESM(require_cfb(), 1);
+
+// dist/frames.js
+var import_cfb = __toESM(require_cfb(), 1);
+
+// dist/embedded-reference.js
+function isEmbeddedReference(words, i) {
+  return words[i] === 28 && words[i + 1] === 0 && words[i + 2] === 14 && words[i + 4] === 48 && words[i + 5] === 65535 && words[i + 6] === 1287 && words[i + 7] === 18 && words[i + 13] === 31;
+}
+function findOnlyEmbeddedReference(words) {
+  let offset;
+  for (let index = 0; index < words.length; index++) {
+    if (!isEmbeddedReference(words, index))
+      continue;
+    if (offset !== void 0)
+      return;
+    offset = index;
+  }
+  return offset;
+}
+
+// dist/frames.js
+function* frameRecords(file) {
+  const entry = import_cfb.default.find(file, "/Frame");
+  if (!entry?.content)
+    return;
+  const buffer = Buffer.from(entry.content);
+  for (let offset = 8; offset + 4 <= buffer.length; ) {
+    const type = buffer.readUInt16BE(offset);
+    const length = buffer.readUInt16BE(offset + 2);
+    if (length === 0)
+      break;
+    if (offset + 4 + length > buffer.length)
+      throw new Error("Truncated frame");
+    if (type === 258 && length >= 6)
+      yield buffer.subarray(offset, offset + 4 + length);
+    offset += 4 + length;
+  }
+}
+function horizontalStrokes(file, frames, vectors) {
+  const strokes = /* @__PURE__ */ new Set();
+  const index = import_cfb.default.find(file, "/FigureData/main_data/FDMIndex")?.content;
+  if (!index || index.length !== 26 + frames.size * 22 || vectors.length !== frames.size * 32)
+    return strokes;
+  const data = Buffer.from(index);
+  if (data.readUInt16BE(0) !== 779 || data.readUInt32BE(22) !== frames.size)
+    return strokes;
+  const seen = /* @__PURE__ */ new Set();
+  for (const [id, frame] of frames) {
+    const ordinal = frame.readUInt32BE(10);
+    if (!ordinal || ordinal > frames.size || seen.has(ordinal))
+      return /* @__PURE__ */ new Set();
+    seen.add(ordinal);
+    const position = 26 + (ordinal - 1) * 22;
+    const offset = data.readUInt32BE(position);
+    if (offset !== (ordinal - 1) * 32 || data.readUInt16BE(position + 4) !== 256)
+      continue;
+    const line = vectors.subarray(offset, offset + 32);
+    if (line.readUInt32BE(0) !== 16777568 || line.readUInt16BE(4) !== 32 || line.readUInt16BE(6) !== 0 || line.readUInt16BE(8) !== 8 || line.readInt32BE(20) !== line.readInt32BE(28))
+      continue;
+    const left = line.readInt32BE(16), right = line.readInt32BE(24), y = line.readInt32BE(20);
+    const width = frame.readUInt32BE(34), height = frame.readUInt32BE(38);
+    if (right > left && width === Math.round((right - left + 8) * 2.5) && height === 20 && width >= height * 10 && data.readInt32BE(position + 6) === left - 4 && data.readInt32BE(position + 10) === right + 4 && data.readInt32BE(position + 14) === y - 4 && data.readInt32BE(position + 18) === y + 4) {
+      strokes.add(id);
+    }
+  }
+  return strokes;
+}
+function readFigureLines(file, words, notices, warnings) {
+  const vectors = import_cfb.default.find(file, "/FigureData/main_data/FDMVector")?.content;
+  const lines = /* @__PURE__ */ new Set();
+  if (!vectors?.length)
+    return lines;
+  const figures = /* @__PURE__ */ new Map();
+  try {
+    for (const record of frameRecords(file)) {
+      if (record.length >= 42 && record.readUInt16BE(8) === 4)
+        figures.set(record.readUInt32BE(4), record);
+    }
+  } catch {
+    warnings.push("Vector data is present but the frame stream is truncated; check drawings in the source.");
+    return lines;
+  }
+  if (!figures.size)
+    return lines;
+  const data = Buffer.from(vectors);
+  const strokes = horizontalStrokes(file, figures, data);
+  const omitted = /* @__PURE__ */ new Set();
+  for (let i = 0; i < words.length; i++) {
+    if (!isEmbeddedReference(words, i))
+      continue;
+    const id = words[i + 8] + words[i + 9] * 65536;
+    if (!figures.has(id))
+      continue;
+    if (strokes.has(id))
+      lines.add(i);
+    else
+      omitted.add(id);
+  }
+  if (omitted.size) {
+    const ids = [...omitted].join(", ");
+    if (data.length >= 6 && data.readUInt32BE(0) === 16777568 && data.readUInt16BE(4) > data.length) {
+      warnings.push(`Vector record is truncated (frame IDs: ${ids}); check the source document.`);
+    } else {
+      notices.push(`Unsupported vector drawings skipped (frame IDs: ${ids}).`);
+    }
+  }
+  return lines;
+}
 
 // dist/images.js
 var IMAGE_FORMATS = [
@@ -2183,22 +2292,6 @@ function readHyperlink(words, start) {
     return { label: fields[0], target: fields[1], end: cursor };
 }
 
-// dist/embedded-reference.js
-function isEmbeddedReference(words, i) {
-  return words[i] === 28 && words[i + 1] === 0 && words[i + 2] === 14 && words[i + 4] === 48 && words[i + 5] === 65535 && words[i + 6] === 1287 && words[i + 7] === 18 && words[i + 13] === 31;
-}
-function findOnlyEmbeddedReference(words) {
-  let offset;
-  for (let index = 0; index < words.length; index++) {
-    if (!isEmbeddedReference(words, index))
-      continue;
-    if (offset !== void 0)
-      return;
-    offset = index;
-  }
-  return offset;
-}
-
 // dist/markdown-table.js
 function escapeTableCell(text) {
   return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/([\\|`*_\[\]~])/g, "\\$1").replace(/\n/g, "<br>");
@@ -2228,63 +2321,154 @@ function isExtendedRuledParagraph(words, offset, length) {
 }
 function extendedGeometryOffset(words, offset) {
   let tag = offset + 4;
-  if (words[tag] === 36 && words[tag + 1] === 1 && words[tag + 2] === 1)
-    tag += 3;
-  else if (words[tag] === 32 && words[tag + 1] === 4)
+  if (words[tag] === 32 && words[tag + 1] === 4) {
     tag += 6;
+    if (words[tag] !== 36)
+      return tag;
+  }
+  if (words[tag] === 36 && words[tag + 1] === 1 && words[tag + 2] <= 2)
+    tag += 3;
   else if (words[tag] === 42 && (words[tag + 1] === 4 || words[tag + 1] === 6)) {
     tag += 2 + words[tag + 1];
   }
   return tag;
 }
+function legacySpacerCell(words, offset) {
+  const tag = offset + 12;
+  const cell = offset + 27;
+  const width = words[tag + 2];
+  if (!isRuledParagraph(words, offset) || words[offset + 2] !== 27 || words[tag] !== 143 || words[tag + 1] !== 7 || width <= 0 || words[tag + 5] !== 8 || words[tag + 6] !== width - 3 || words[tag + 9] !== 65535 || words[tag + 11] !== 27 || words[tag + 13] !== 16)
+    return;
+  if (isRuledCell(words, cell) && words[cell + 4] === 0 && words[cell + 5] === width && words[cell + 12] === 10 && words[cell + 13] === 14)
+    return cell;
+}
 function standaloneRuledLineCell(words, offset) {
   const length = words[offset + 2];
   if (!isExtendedRuledParagraph(words, offset, length))
-    return;
+    return legacySpacerCell(words, offset);
   const cell = offset + length;
-  const width = words[extendedGeometryOffset(words, offset) + 2];
-  if (!isRuledCell(words, cell) || width <= 0 || words[cell + 4] !== 0 || words[cell + 5] !== width)
+  const tag = extendedGeometryOffset(words, offset);
+  const width = words[tag + 2];
+  if (!isRuledCell(words, cell) || width <= 0)
+    return;
+  const left = words[cell + 4], right = words[cell + 5];
+  const padded = tag >= offset + 7 && words[tag - 3] === 36 && words[tag - 2] === 1 && words[tag + 1] === 9 && left === 2 && right === width - 2 && right > left;
+  if (!padded && (left !== 0 || right !== width))
     return;
   let end = cell + 12;
-  while (words[end] >= 32)
+  while (words[end] >= 32 || padded && words[end] === 10)
     end++;
   if (words[end] === 14)
     return cell;
 }
 function isRuledCell(words, offset) {
-  return words[offset] === 28 && words[offset + 1] === 48 && words[offset + 2] === 12 && words[offset + 6] === 255 && words[offset + 11] === 31;
+  return words[offset] === 28 && words[offset + 1] === 48 && words[offset + 2] === 12 && (words[offset + 6] === 255 || words[offset + 6] === 1) && words[offset + 11] === 31;
+}
+function visibleFieldEnd(words, start) {
+  const control = [28, 0, 12, 0, 7];
+  const field = [28, 1, 7, 0, 0, 3, 29];
+  if (!control.every((value, i) => words[start + i] === value) || words[start + 6] !== 525 || words[start + 8] !== 12 || words[start + 9] !== 0 || words[start + 10] !== 0 || words[start + 11] !== 31 || !field.every((value, i) => words[start + 12 + i] === value))
+    return;
+  let end = start + 19;
+  while (words[end] >= 32)
+    end++;
+  if (words[end] === 30 && words[end + 1] === 5 && words[end + 2] === 0 && words[end + 3] === 1 && words[end + 4] === 31)
+    return end;
+}
+function hasBottomRule(words, offset) {
+  const tag = extendedGeometryOffset(words, offset);
+  const end = tag + words[tag + 1];
+  let p = tag + 5;
+  while (p + 4 <= end) {
+    if (words[p + 2] !== 8 && words[p + 2] !== 36)
+      return false;
+    p += 4;
+    if (p + 2 <= end && words[p] === 8 && words[p + 1] === 3)
+      p += 2;
+  }
+  return p > tag + 5 && (p === end || p + 2 === end);
 }
 function readRuledRows(words, start) {
   const rows = [];
   let cursor = start;
+  const boundaries = [];
+  let previousClosed = false;
   const extended = isExtendedRuledParagraph(words, start, words[start + 2]);
   while (isRuledParagraph(words, cursor) && isExtendedRuledParagraph(words, cursor, words[cursor + 2]) === extended) {
+    if (extended && words[extendedGeometryOffset(words, cursor) + 1] === 9 && standaloneRuledLineCell(words, cursor) !== void 0)
+      break;
     let p = cursor + words[cursor + 2];
     const cells = [];
     while (isRuledCell(words, p)) {
       const left = words[p + 4], right = words[p + 5];
-      const textStart = p + 12;
-      p = textStart;
-      while (words[p] >= 32 || words[p] === 10)
-        p++;
+      p += 12;
+      let text = "";
+      while (true) {
+        while (words[p] >= 32 || words[p] === 10)
+          text += String.fromCharCode(words[p++]);
+        if (words[p] !== 28)
+          break;
+        const end = visibleFieldEnd(words, p);
+        if (end === void 0)
+          break;
+        for (let i = p + 19; i < end; i++)
+          text += String.fromCharCode(words[i]);
+        p = end + 5;
+      }
       if (left >= right)
         return;
-      const text = Buffer.from(words.slice(textStart, p).flatMap((word) => [word & 255, word >>> 8])).toString("utf16le");
-      const previous = cells.at(-1);
-      if (previous?.left === left && previous.right === right) {
-        previous.text += text;
+      const previous2 = cells.at(-1);
+      if (previous2?.left === left && previous2.right === right) {
+        previous2.text += text;
         continue;
       }
-      if (previous && (extended ? left <= previous.right : left !== previous.right + 2))
+      if (previous2 && (extended ? left <= previous2.right : left !== previous2.right + 2))
         return;
       cells.push({ left, right, text });
     }
     if (!cells.length || words[p] !== 14)
       break;
+    const previous = rows.at(-1);
+    if (previousClosed && previous && previous.length >= 2 && previous.length <= 64 && cells.length === previous.length && cells[0].left === previous[0].left && cells.at(-1).right === previous.at(-1).right && !cells.slice(1).some((cell) => previous.some((other) => other.left === cell.left)))
+      break;
     rows.push(cells);
+    previousClosed = false;
+    if (extended && hasBottomRule(words, cursor)) {
+      boundaries.push(rows.length);
+      const length = words[extendedGeometryOffset(words, cursor) + 1];
+      previousClosed = length >= 5 + 4 * cells.length && (length - 5) % 4 === 0;
+    }
     cursor = p + 1;
   }
-  return { end: cursor, rows, extended };
+  return { end: cursor, rows, extended, boundaries };
+}
+function joinVerticalLabels(rows, boundaries) {
+  for (let i = 1; i < boundaries.length; i++) {
+    const start = boundaries[i - 1];
+    let end = boundaries[i];
+    const last = rows[end - 1];
+    if (last.length === 2 && rows[start].length > 2 && last.every((cell) => !cell.text.trim()) && last[0].right === rows[start][0].right && last[1].left === rows[start].at(-1).left)
+      end--;
+    if (end - start < 3 || rows[start].length > 64)
+      continue;
+    const band = rows.slice(start, end);
+    if (!band.every((row) => row.length === rows[start].length))
+      continue;
+    for (const [column, first] of rows[start].entries()) {
+      if (first.right - first.left !== 4 || first.text.trim() || !band.every((row) => row[column].left === first.left && row[column].right === first.right))
+        continue;
+      const letters = band.map((row) => row[column].text.trim()).filter(Boolean);
+      if (letters.length < 3 || !letters.every((letter) => new RegExp("^\\p{Script=Han}$", "u").test(letter)))
+        continue;
+      if (!band.some((row) => !row[column].text.trim() && !row[column + 1]?.text.trim()))
+        continue;
+      if (band.filter((row) => (row[column + 1]?.text.trim().length ?? 0) >= 2).length < 2)
+        continue;
+      first.text = letters.join("");
+      for (let j = 1; j < band.length; j++)
+        band[j][column].text = "\u2191M\u2191";
+    }
+  }
 }
 function reconstructGrid(rows, extended) {
   if (rows.length < 2)
@@ -2321,6 +2505,7 @@ function readRuledTable(words, start) {
   const table = readRuledRows(words, start);
   if (!table)
     return;
+  joinVerticalLabels(table.rows, table.boundaries);
   const reconstructed = reconstructGrid(table.rows, table.extended);
   if (!reconstructed)
     return;
@@ -2356,7 +2541,7 @@ function renderMarkdown(words, options = {}) {
 function renderPlainText(words) {
   return renderText(words, { escapeMarkdown: false });
 }
-function renderText(words, { escapeMarkdown = true, styles, imagePaths, notes, table, warnings }) {
+function renderText(words, { escapeMarkdown = true, styles, imagePaths, figureLines, notes, table, warnings }) {
   let out = "", hide = false;
   let prefix = "";
   let linkPending = false;
@@ -2394,6 +2579,9 @@ function renderText(words, { escapeMarkdown = true, styles, imagePaths, notes, t
         out += `
 ${table.markdown.trimEnd().replaceAll("\n", "\x07")}
 `;
+      } else if (escapeMarkdown && figureLines?.has(i)) {
+        closeStyles();
+        out += out.endsWith("\u2500\u2500\u2500") ? "\u3000\u2500\u2500\u2500" : "\u2500\u2500\u2500";
       } else if (escapeMarkdown && isEmbeddedReference(words, i)) {
         const path = imagePaths?.get(words[i + 8]);
         if (path) {
@@ -2534,7 +2722,7 @@ function renderBlocks(out, usedNotes) {
 }
 
 // dist/notes.js
-var import_cfb = __toESM(require_cfb(), 1);
+var import_cfb2 = __toESM(require_cfb(), 1);
 
 // dist/binary.js
 function u32(b, p) {
@@ -2546,7 +2734,7 @@ function u32(b, p) {
 // dist/notes.js
 function readNotes(file) {
   const notes = /* @__PURE__ */ new Map();
-  const stream = import_cfb.default.find(file, "/Note")?.content;
+  const stream = import_cfb2.default.find(file, "/Note")?.content;
   if (!stream)
     return notes;
   const bytes = Buffer.from(stream);
@@ -2572,7 +2760,7 @@ function readNotes(file) {
 }
 
 // dist/text-boxes.js
-var import_cfb2 = __toESM(require_cfb(), 1);
+var import_cfb3 = __toESM(require_cfb(), 1);
 
 // dist/text-stream.js
 function signature(b, s) {
@@ -2702,32 +2890,22 @@ function readPieceStyles(source, textOffset, wordCount) {
 
 // dist/text-boxes.js
 function readTextFrames(file) {
-  const entry = import_cfb2.default.find(file, "/Frame");
-  if (!entry?.content)
-    return [];
-  const buffer = Buffer.from(entry.content);
   const frames = [];
-  for (let offset = 8; offset + 4 <= buffer.length; ) {
-    const type = buffer.readUInt16BE(offset);
-    const length = buffer.readUInt16BE(offset + 2);
-    if (length === 0)
-      break;
-    if (offset + 4 + length > buffer.length)
-      throw new Error("Truncated frame");
-    if (type === 258 && length >= 38 && buffer.readUInt16BE(offset + 8) === 2) {
-      frames.push({
-        x: buffer.readInt32BE(offset + 26),
-        y: buffer.readInt32BE(offset + 30),
-        width: buffer.readUInt32BE(offset + 34),
-        height: buffer.readUInt32BE(offset + 38)
-      });
-    }
-    offset += 4 + length;
+  for (const record of frameRecords(file)) {
+    if (record.readUInt16BE(8) !== 2 || record.length < 42)
+      continue;
+    frames.push({
+      index: record.readUInt32BE(4),
+      x: record.readInt32BE(26),
+      y: record.readInt32BE(30),
+      width: record.readUInt32BE(34),
+      height: record.readUInt32BE(38)
+    });
   }
   return frames;
 }
 function extractBoxTexts(file) {
-  const entry = import_cfb2.default.find(file, "/LayoutBoxText");
+  const entry = import_cfb3.default.find(file, "/LayoutBoxText");
   if (!entry?.content)
     return [];
   return unpack(Buffer.from(entry.content)).map((part) => {
@@ -2767,23 +2945,34 @@ function renderBoxGrid(texts, frames) {
   }
   if (rows.some((row) => row.includes(void 0)))
     return;
-  return renderMarkdownTable(rows, rows[0].length) + "\n";
+  const fillsFrame = xs[0] === 0 && ys[0] === 0 && xs.at(-1) === parent.width && ys.at(-1) === parent.height;
+  return { markdown: renderMarkdownTable(rows, rows[0].length) + "\n", fillsFrame };
 }
 function renderTextBoxes(file, words, warnings) {
   try {
     const boxes = extractBoxTexts(file);
     if (!boxes.some(Boolean))
       return { appended: "" };
-    const grid = renderBoxGrid(boxes, readTextFrames(file));
+    const frames = readTextFrames(file);
+    const grid = renderBoxGrid(boxes, frames);
     if (!grid) {
       const appended = "\n" + boxes.filter(Boolean).map(escapeMarkdownText).join("\n\n") + "\n";
       warnings.push("Text boxes are appended in storage order; their original position and table structure are not preserved.");
       return { appended };
     }
+    if (!grid.fillsFrame) {
+      warnings.push("The text box grid does not cover the frame; check the outer rows and columns.");
+    }
+    if (!frames.every((frame, index) => frame.index === index)) {
+      warnings.push("Text box frame order is uncertain; check the assignment of text to cells.");
+    }
     const offset = findOnlyEmbeddedReference(words);
-    const inlineOffset = offset !== void 0 && words[offset + 8] === 0 && words[offset + 9] === 0 && !import_cfb2.default.find(file, "/EmbedItems/EmbeddingInfo") ? offset : void 0;
-    warnings.push("A text box grid was rendered as a table based on geometry; check its position and structure.");
-    return inlineOffset !== void 0 ? { appended: "", table: { offset: inlineOffset, markdown: grid } } : { appended: "\n" + grid };
+    const inlineOffset = offset !== void 0 && words[offset + 8] === 0 && words[offset + 9] === 0 && !import_cfb3.default.find(file, "/EmbedItems/EmbeddingInfo") ? offset : void 0;
+    if (inlineOffset === void 0) {
+      warnings.push("A text box table was appended at the end because its body reference could not be identified.");
+      return { appended: "\n" + grid.markdown };
+    }
+    return { appended: "", table: { offset: inlineOffset, markdown: grid.markdown } };
   } catch {
     warnings.push("Text boxes could not be extracted and may be missing.");
     return { appended: "" };
@@ -2797,26 +2986,32 @@ function convertJtd(input, options) {
     throw new Error("Input exceeds 64 MiB limit");
   let file;
   try {
-    file = import_cfb3.default.read(Buffer.from(input), { type: "buffer" });
+    file = import_cfb4.default.read(Buffer.from(input), { type: "buffer" });
   } catch {
     throw new Error("Invalid or unsupported compound file");
   }
-  const entry = import_cfb3.default.find(file, "/DocumentText");
+  const entry = import_cfb4.default.find(file, "/DocumentText");
   if (!entry?.content)
     throw new Error("DocumentText stream not found; compressed or unsupported JTD");
   const parts = unpack(Buffer.from(entry.content));
   const words = textUnits(parts);
-  const warnings = ["Experimental extraction: formatting, tables, images and other elements may be missing."];
+  const warnings = [];
+  const notices = ["Experimental extraction: formatting, tables, images and other elements may be missing."];
   const { images, imagePaths } = options?.imagePath ? extractImages(file, (image) => options.imagePath(image), warnings) : { images: [], imagePaths: /* @__PURE__ */ new Map() };
+  const figureLines = readFigureLines(file, words, notices, warnings);
   const { appended, table } = renderTextBoxes(file, words, warnings);
   const markdown = renderMarkdown(words, {
     styles: readCharacterStyles(parts, words.length),
     imagePaths,
+    figureLines,
     notes: readNotes(file),
     warnings,
     table
   }) + appended;
-  return { markdown, warnings, images };
+  if (figureLines.size) {
+    notices.push("Horizontal vector lines are represented by short text strokes at their body references; size and position are approximate.");
+  }
+  return { markdown, notices, warnings, images };
 }
 
 // dist/cli.js
@@ -2829,7 +3024,7 @@ USAGE
 
 CONTRACT
   Read one local JTD document (up to 64 MiB).
-  Write UTF-8 Markdown to stdout by default. Warnings and errors go to stderr.
+  Write UTF-8 Markdown to stdout by default. Notices, warnings and errors go to stderr.
   Use --out to save Markdown to a file. --summary adds text to stdout.
   When --out is omitted, --summary mixes summary text with Markdown.
   Parent directories are created. Existing files are protected.
@@ -2864,7 +3059,7 @@ async function main(args) {
     console.log(help);
     return;
   }
-  const pkg = { "name": "miku-jtd2md", "version": "0.5.0" };
+  const pkg = { "name": "miku-jtd2md", "version": "0.5.3" };
   if (args.length === 1 && args[0] === "--version") {
     console.log(pkg.name, pkg.version);
     return;
@@ -2877,12 +3072,14 @@ async function main(args) {
     imagePath: (image) => imageMarkdownPath(image, assetsDir, output)
   } : void 0);
   const markdown = mode === "include" ? addFrontMatter(result.markdown, input, pkg) : result.markdown;
-  const report = formatSummary(markdown, result.warnings);
+  const report = formatSummary(markdown, result.warnings, result.notices);
   await writeOutputFiles({ assetsDir, output, summaryPath, markdown, report, images: result.images });
   if (!output)
     process.stdout.write(markdown);
   if (summary)
     process.stdout.write(report);
+  for (const notice of result.notices)
+    console.error("Notice:", notice);
   for (const warning of result.warnings)
     console.error("Warning:", warning);
   if (verbose) {
