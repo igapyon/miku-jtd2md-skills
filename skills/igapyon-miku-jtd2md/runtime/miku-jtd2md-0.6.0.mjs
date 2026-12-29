@@ -2996,7 +2996,7 @@ function convertJtd(input, options) {
   const parts = unpack(Buffer.from(entry.content));
   const words = textUnits(parts);
   const warnings = [];
-  const notices = ["Experimental extraction: formatting, tables, images and other elements may be missing."];
+  const notices = [];
   const { images, imagePaths } = options?.imagePath ? extractImages(file, (image) => options.imagePath(image), warnings) : { images: [], imagePaths: /* @__PURE__ */ new Map() };
   const figureLines = readFigureLines(file, words, notices, warnings);
   const { appended, table } = renderTextBoxes(file, words, warnings);
@@ -3059,7 +3059,7 @@ async function main(args) {
     console.log(help);
     return;
   }
-  const pkg = { "name": "miku-jtd2md", "version": "0.5.3" };
+  const pkg = { "name": "miku-jtd2md", "version": "0.6.0" };
   if (args.length === 1 && args[0] === "--version") {
     console.log(pkg.name, pkg.version);
     return;
