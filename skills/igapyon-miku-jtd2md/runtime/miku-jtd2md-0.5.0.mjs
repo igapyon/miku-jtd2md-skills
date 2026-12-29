@@ -343,7 +343,7 @@ var require_cfb = __commonJS({
       CRC322.str = crc32_str;
       return CRC322;
     })();
-    var CFB2 = (function _CFB() {
+    var CFB4 = (function _CFB() {
       var exports2 = {};
       exports2.version = "1.2.2";
       function namecmp(l, r) {
@@ -732,7 +732,7 @@ var require_cfb = __commonJS({
       }
       function seed_cfb(cfb) {
         var nm = "Sh33tJ5";
-        if (CFB2.find(cfb, "/" + nm)) return;
+        if (CFB4.find(cfb, "/" + nm)) return;
         var p = new_buf(4);
         p[0] = 55;
         p[1] = p[3] = 50;
@@ -1843,7 +1843,7 @@ var require_cfb = __commonJS({
       function cfb_add(cfb, name, content, opts) {
         var unsafe = opts && opts.unsafe;
         if (!unsafe) init_cfb(cfb);
-        var file = !unsafe && CFB2.find(cfb, name);
+        var file = !unsafe && CFB4.find(cfb, name);
         if (!file) {
           var fpath = cfb.FullPaths[0];
           if (name.slice(0, fpath.length) == fpath) fpath = name;
@@ -1854,7 +1854,7 @@ var require_cfb = __commonJS({
           file = { name: filename(name), type: 2 };
           cfb.FileIndex.push(file);
           cfb.FullPaths.push(fpath);
-          if (!unsafe) CFB2.utils.cfb_gc(cfb);
+          if (!unsafe) CFB4.utils.cfb_gc(cfb);
         }
         file.content = content;
         file.size = content ? content.length : 0;
@@ -1867,7 +1867,7 @@ var require_cfb = __commonJS({
       }
       function cfb_del(cfb, name) {
         init_cfb(cfb);
-        var file = CFB2.find(cfb, name);
+        var file = CFB4.find(cfb, name);
         if (file) {
           for (var j = 0; j < cfb.FileIndex.length; ++j) if (cfb.FileIndex[j] == file) {
             cfb.FileIndex.splice(j, 1);
@@ -1879,7 +1879,7 @@ var require_cfb = __commonJS({
       }
       function cfb_mov(cfb, old_name, new_name) {
         init_cfb(cfb);
-        var file = CFB2.find(cfb, old_name);
+        var file = CFB4.find(cfb, old_name);
         if (file) {
           for (var j = 0; j < cfb.FileIndex.length; ++j) if (cfb.FileIndex[j] == file) {
             cfb.FileIndex[j].name = filename(new_name);
@@ -1915,619 +1915,17 @@ var require_cfb = __commonJS({
       return exports2;
     })();
     if (typeof __require !== "undefined" && typeof module !== "undefined" && typeof DO_NOT_EXPORT_CFB === "undefined") {
-      module.exports = CFB2;
+      module.exports = CFB4;
     }
   }
 });
 
 // dist/cli.js
-import { mkdir, open, readFile, rmdir, unlink } from "node:fs/promises";
-import { basename, dirname, resolve, relative, sep } from "node:path";
+import { readFile } from "node:fs/promises";
+
+// dist/cli-args.js
+import { resolve } from "node:path";
 import { parseArgs } from "node:util";
-
-// dist/index.js
-var import_cfb = __toESM(require_cfb(), 1);
-var MAX_INPUT = 64 * 1024 * 1024;
-function u32(b, p) {
-  if (p < 0 || p + 4 > b.length)
-    throw new Error("Truncated JTD stream");
-  return b.readUInt32BE(p);
-}
-function signature(b, s) {
-  return b.subarray(0, 8).toString("ascii") === s;
-}
-function unpack(b) {
-  if (!signature(b, "SsmgV.01"))
-    throw new Error("Unsupported DocumentText format");
-  const count = u32(b, 8), size = u32(b, 12), blocks = u32(b, 16);
-  if (size !== 256 || count > 65536 || blocks > Math.floor((b.length - 20) / size))
-    throw new Error("Invalid block store");
-  let p = 20 + blocks * size;
-  const parts = [];
-  for (let i = 0; i < count; i++) {
-    const id = u32(b, p), len = u32(b, p + 8), n = u32(b, p + 12), n2 = u32(b, p + 16);
-    p += 20;
-    if (id >= count || parts[id] || n !== n2 || n > blocks || len > n * size || p + n * 4 > b.length)
-      throw new Error("Invalid block directory");
-    const chunks = [];
-    for (let j = 0; j < n; j++, p += 4) {
-      const block = u32(b, p);
-      if (block >= blocks)
-        throw new Error("Invalid block reference");
-      chunks.push(b.subarray(20 + block * size, 20 + (block + 1) * size));
-    }
-    parts[id] = Buffer.concat(chunks).subarray(0, len);
-  }
-  if (!parts[0])
-    throw new Error("Missing text stream");
-  return parts;
-}
-function textUnits(parts) {
-  const first = parts[0];
-  const words = [];
-  function append(b, start, count) {
-    if (count > (b.length - start) / 2)
-      throw new Error("Truncated text");
-    for (let i = 0; i < count; i++)
-      words.push(b.readUInt16BE(start + i * 2));
-  }
-  if (signature(first, "TextV.01"))
-    append(first, 12, u32(first, 8));
-  else if (signature(first, "QLSTV.01")) {
-    const count = u32(first, 8);
-    if (count > (first.length - 12) / 8)
-      throw new Error("Invalid piece list");
-    for (let i = 0; i < count; i++) {
-      const n = u32(first, 12 + i * 8), id = u32(first, 16 + i * 8);
-      if (!parts[id])
-        throw new Error("Missing text piece");
-      append(parts[id], 0, n);
-    }
-  } else
-    throw new Error("Unsupported text format");
-  return words;
-}
-function readCharacterStyles(parts, wordCount) {
-  const source = parts[0];
-  if (signature(source, "TextV.01"))
-    return readPieceStyles(source, 12, wordCount);
-  if (!signature(source, "QLSTV.01"))
-    return;
-  const styles = [];
-  const count = u32(source, 8);
-  for (let i = 0; i < count; i++) {
-    const size = u32(source, 12 + i * 8);
-    const piece = parts[u32(source, 16 + i * 8)];
-    const pieceStyles = readPieceStyles(piece, 0, size);
-    if (!pieceStyles)
-      return;
-    for (const flags of pieceStyles)
-      styles.push(flags);
-  }
-  return styles.length === wordCount ? styles : void 0;
-}
-function readPieceStyles(source, textOffset, wordCount) {
-  let offset = textOffset + wordCount * 2;
-  const styles = [];
-  let flags = 0;
-  while (offset < source.length && styles.length < wordCount) {
-    const event = source[offset++];
-    if (event === 0) {
-      if (offset + 4 > source.length)
-        return;
-      const count = source.readUInt32BE(offset);
-      offset += 4;
-      if (count > wordCount - styles.length)
-        return;
-      for (let i = 0; i < count; i++)
-        styles.push(flags);
-    } else if (event === 254) {
-      while (offset < source.length && source[offset] !== 255) {
-        if (offset + 2 > source.length)
-          return;
-        const id = source[offset++], length = source[offset++];
-        if (offset + length > source.length)
-          return;
-        if (id === 20 && length === 4)
-          flags = source.readUInt32BE(offset);
-        offset += length;
-      }
-      if (offset + 2 > source.length || source[offset] !== 255 || source[offset + 1] !== 0)
-        return;
-      offset += 2;
-      styles.push(flags);
-    } else
-      return;
-  }
-  return styles.length === wordCount ? styles : void 0;
-}
-function styleTags(flags) {
-  if (!(flags & 2147483648))
-    return [];
-  const tags = [];
-  const bold = flags >>> 26 & 3;
-  const italic = flags >>> 28 & 3;
-  if (bold === 1 || bold === 2)
-    tags.push("strong");
-  if (italic === 1 || italic === 2)
-    tags.push("em");
-  if (flags & 16)
-    tags.push("ins");
-  if (flags & 64)
-    tags.push("del");
-  return tags;
-}
-function isRuledParagraph(words, offset) {
-  const length = words[offset + 2];
-  return words[offset] === 28 && words[offset + 1] === 16 && length >= 17 && words[offset + 5] === 1 && words[offset + 7] === 2 && words[offset + 8] === 3 && words[offset + 12] === 143 && words[offset + length - 1] === 31;
-}
-function escapeTableCell(text) {
-  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/([\\|`*_\[\]~])/g, "\\$1").replace(/\n/g, "<br>");
-}
-function readRuledTable(words, start) {
-  const rows = [];
-  let cursor = start;
-  while (isRuledParagraph(words, cursor)) {
-    let p = cursor + words[cursor + 2];
-    const cells = [];
-    while (words[p] === 28 && words[p + 1] === 48 && words[p + 2] === 12 && words[p + 6] === 255 && words[p + 11] === 31) {
-      const left = words[p + 4], right = words[p + 5];
-      const textStart = p + 12;
-      p = textStart;
-      while (words[p] >= 32 || words[p] === 10)
-        p++;
-      if (left >= right)
-        return;
-      const text = Buffer.from(words.slice(textStart, p).flatMap((word) => [word & 255, word >>> 8])).toString("utf16le");
-      const previous = cells.at(-1);
-      if (previous?.left === left && previous.right === right) {
-        previous.text += text;
-        continue;
-      }
-      if (previous && left !== previous.right + 2)
-        return;
-      cells.push({ left, right, text });
-    }
-    if (!cells.length || words[p] !== 14)
-      break;
-    rows.push(cells);
-    cursor = p + 1;
-  }
-  if (rows.length < 2)
-    return;
-  const starts = [...new Set(rows.flatMap((row) => row.map((cell) => cell.left)))].sort((a, b) => a - b);
-  const end = rows[0].at(-1).right;
-  if (starts.length < 2 || starts.length > 64 || rows.some((row) => row[0].left !== starts[0] || row.at(-1).right !== end))
-    return;
-  const lines = [];
-  for (const row of rows) {
-    const columns = [];
-    for (const cell of row) {
-      if (starts[columns.length] !== cell.left)
-        return;
-      const text = cell.text.replace(/^\n+|\n+$/g, "").replace(/\n+/g, " ");
-      columns.push(escapeTableCell(text));
-      while (starts[columns.length] < cell.right)
-        columns.push("\u2190M\u2190");
-      if (cell.right !== (starts[columns.length] === void 0 ? end : starts[columns.length] - 2))
-        return;
-    }
-    lines.push(`| ${columns.join(" | ")} |`);
-  }
-  lines.splice(1, 0, `| ${starts.map(() => "---").join(" | ")} |`);
-  return { end: cursor, markdown: lines.join("\n") };
-}
-function isEmbeddedReference(words, i) {
-  return words[i] === 28 && words[i + 1] === 0 && words[i + 2] === 14 && words[i + 4] === 48 && words[i + 5] === 65535 && words[i + 6] === 1287 && words[i + 7] === 18 && words[i + 13] === 31;
-}
-function readRuby(words, start) {
-  let cursor = start;
-  const fields = [];
-  for (const [kind, selector] of [[0, 3], [1, 130]]) {
-    if (words[cursor] !== 28 || words[cursor + 1] !== 1 || words[cursor + 2] !== 7 || words[cursor + 4] !== kind || words[cursor + 5] !== selector || words[cursor + 6] !== 29)
-      return;
-    let end = cursor + 7;
-    let text = "";
-    while (words[end] >= 32)
-      text += String.fromCharCode(words[end++]);
-    if (!text || words[end] !== 30 || words[end + 1] !== 5 || words[end + 4] !== 31)
-      return;
-    fields.push(text.replace(/[&<>`*_~]/g, (char) => `&#${char.charCodeAt(0)};`));
-    cursor = end + 5;
-  }
-  return { html: `<ruby>${fields[0]}<rt>${fields[1]}</rt></ruby>`, end: cursor };
-}
-function render(words, escapeMarkdown = true, styles, imagePaths, notes, table) {
-  let out = "", hide = false;
-  let prefix = "";
-  let linkPending = false;
-  const usedNotes = /* @__PURE__ */ new Set();
-  let openTags = [];
-  function closeStyles() {
-    for (const tag of openTags.reverse())
-      out += `</${tag}>`;
-    openTags = [];
-  }
-  for (let i = 0; i < words.length; i++) {
-    const c = words[i];
-    if (c === 28) {
-      const cls = words[i + 1], len = words[i + 2];
-      if (cls === 0 && len === 13 && words[i + 4] === 25 && words[i + 6] === 263 && words[i + 7] === 81 && words[i + 12] === 31) {
-        const id = words[i + 8];
-        const marker = i + len;
-        if (notes?.has(id) && words.slice(marker, marker + 13).join(",") === "28,1,7,0,0,1,29,8251,30,5,0,1,31") {
-          closeStyles();
-          usedNotes.add(id);
-          out += `[^comment-${id + 1}]`;
-          i = marker + 12;
-          continue;
-        }
-      }
-      if (table?.offset === i) {
-        closeStyles();
-        out += `
-${table.markdown.trimEnd().replaceAll("\n", "\x07")}
-`;
-      } else if (escapeMarkdown && isEmbeddedReference(words, i)) {
-        const path = imagePaths?.get(words[i + 8]);
-        if (path) {
-          closeStyles();
-          out += `![](${path})`;
-        }
-      }
-      if (escapeMarkdown && !hide && cls === 0 && len === 12 && words[i + 4] === 5 && words[i + 6] === 517 && words[i + 11] === 31) {
-        const ruby = readRuby(words, i + len);
-        if (ruby) {
-          if (prefix) {
-            out += "" + prefix + "";
-            prefix = "";
-          }
-          closeStyles();
-          out += `${ruby.html}`;
-          i = ruby.end - 1;
-          continue;
-        }
-      }
-      if (escapeMarkdown && cls === 0 && len === 12 && words[i + 4] === 72 && words[i + 6] === 805)
-        linkPending = true;
-      if (escapeMarkdown && linkPending && cls === 1 && len === 7 && words[i + 4] === 0 && words[i + 5] === 1) {
-        const fields = [];
-        let cursor = i;
-        for (const type of [0, 1, 2]) {
-          if (words[cursor] !== 28 || words[cursor + 1] !== 1 || words[cursor + 2] !== 7 || words[cursor + 4] !== type)
-            break;
-          const end = words.indexOf(30, cursor + 7);
-          if (end < 0 || words[end + 1] !== 5 || words[end + 4] !== 31)
-            break;
-          const values = words.slice(cursor + 7, end);
-          if (values.some((value) => value < 32))
-            break;
-          fields.push(values.map((value) => String.fromCharCode(value)).join(""));
-          cursor = end + 5;
-        }
-        if (fields.length === 3) {
-          const label = fields[0].replace(/([\\`*_\[\]<>])/g, "\\$1");
-          const target = fields[1];
-          if (prefix) {
-            out += "" + prefix + "";
-            prefix = "";
-          }
-          closeStyles();
-          if (/^https?:\/\//i.test(target)) {
-            const safe = encodeURI(target).replace(/[()]/g, (c2) => c2 === "(" ? "%28" : "%29");
-            out += `[${label}](${safe})`;
-          } else {
-            out += `${label}`;
-          }
-          i = cursor - 1;
-          linkPending = false;
-          continue;
-        }
-      }
-      if (cls === 1 && len === 7 && words[i + 6] === 29) {
-        hide = words[i + 4] === 1;
-        i += 6;
-        continue;
-      }
-      if (!len || i + len > words.length || words[i + len - 1] !== 31)
-        throw new Error("Unsupported or malformed text record");
-      if (escapeMarkdown && isRuledParagraph(words, i)) {
-        const table2 = readRuledTable(words, i);
-        if (table2) {
-          closeStyles();
-          out += `
-${table2.markdown.replaceAll("\n", "\x07")}
-`;
-          i = table2.end - 1;
-          continue;
-        }
-      }
-      if (escapeMarkdown && cls === 16) {
-        linkPending = false;
-        let style = -1, listType = -1, level = 0;
-        for (let p = i + 4; p + 1 < i + len - 4; ) {
-          const tag = words[p], count = words[p + 1];
-          if (tag === 65535 || p + 2 + count > i + len - 4)
-            break;
-          if (tag === 0 && count === 1)
-            style = words[p + 2];
-          if (tag === 80 && count === 2)
-            level = words[p + 2];
-          if (tag === 163 && count === 2)
-            listType = words[p + 2];
-          p += 2 + count;
-        }
-        prefix = listType >= 0 && listType <= 2 && level > 0 && level <= 10 ? "    ".repeat(level - 1) + (listType === 1 ? "1. " : "- ") : style >= 1 && style <= 6 ? "#".repeat(style) + " " : "";
-      }
-      i += len - 1;
-      continue;
-    }
-    if (c === 30 && words[i + 1] === 5 && words[i + 4] === 31) {
-      hide = false;
-      i += 4;
-      continue;
-    }
-    if (hide)
-      continue;
-    if (c === 10 || c === 14 || c === 12) {
-      closeStyles();
-      out += escapeMarkdown ? String.fromCharCode(c) : "\n";
-      prefix = "";
-    } else if (c === 9)
-      out += "	";
-    else if (c >= 32) {
-      if (prefix) {
-        out += "" + prefix + "";
-        prefix = "";
-      }
-      const nextTags = styles ? styleTags(styles[i] ?? 0) : [];
-      if (nextTags.join() !== openTags.join()) {
-        closeStyles();
-        for (const tag of nextTags)
-          out += `<${tag}>`;
-        openTags = nextTags;
-      }
-      out += String.fromCharCode(c);
-    }
-  }
-  closeStyles();
-  if (!escapeMarkdown)
-    return out.replace(/\r/g, "").replace(/\n*$/, "") + "\n";
-  const lines = out.replace(/\r/g, "").split("\n");
-  const result = [];
-  let previousList = false;
-  for (const line of lines) {
-    const match = line.match(/^\u0001([^\u0002]*)\u0002/);
-    const prefix2 = match?.[1] ?? "";
-    const body = line.slice(match?.[0].length ?? 0).split(/[\f\u000e]/).map((segment) => segment.split(/(\u0003<\/?(?:strong|em|ins|del)>\u0004|\u0005[^\u0006]*\u0006)/).map((part) => /^[\u0003\u0005]/.test(part) ? part.slice(1, -1) : part.replace(/([\\`*_\[\]<>])/g, "\\$1")).join("").replace(/^(\s*)(#{1,6}\s|>\s|[-+*]\s|\d+[.)]\s)/, "$1\\$2")).join("\n");
-    const list = prefix2.endsWith("- ") || prefix2.endsWith("1. ");
-    if (body.trim()) {
-      if (result.length && !(previousList && list))
-        result.push("");
-      result.push(prefix2 + body.replaceAll("<strong>", "**").replaceAll("</strong>", "**").replaceAll("<em>", "*").replaceAll("</em>", "*").replaceAll("<del>", "~~").replaceAll("</del>", "~~"));
-      previousList = list;
-    }
-  }
-  if (usedNotes.size) {
-    result.push("", ...Array.from(usedNotes, (id) => `[^comment-${id + 1}]: ${notes.get(id)}`));
-  }
-  return result.join("\n").replaceAll("\x07", "\n") + "\n";
-}
-function readTextFrames(file) {
-  const entry = import_cfb.default.find(file, "/Frame");
-  if (!entry?.content)
-    return [];
-  const buffer = Buffer.from(entry.content);
-  const frames = [];
-  for (let offset = 8; offset + 4 <= buffer.length; ) {
-    const type = buffer.readUInt16BE(offset);
-    const length = buffer.readUInt16BE(offset + 2);
-    if (length === 0)
-      break;
-    if (offset + 4 + length > buffer.length)
-      throw new Error("Truncated frame");
-    if (type === 258 && length >= 38 && buffer.readUInt16BE(offset + 8) === 2) {
-      frames.push({
-        x: buffer.readInt32BE(offset + 26),
-        y: buffer.readInt32BE(offset + 30),
-        width: buffer.readUInt32BE(offset + 34),
-        height: buffer.readUInt32BE(offset + 38)
-      });
-    }
-    offset += 4 + length;
-  }
-  return frames;
-}
-function extractBoxTexts(file) {
-  const entry = import_cfb.default.find(file, "/LayoutBoxText");
-  if (!entry?.content)
-    return [];
-  return unpack(Buffer.from(entry.content)).map((part) => {
-    if (!part || !signature(part, "TextV.01"))
-      return "";
-    return render(textUnits([part]), false).trim();
-  });
-}
-function renderBoxGrid(texts, frames) {
-  if (texts.length < 3 || texts.length !== frames.length || texts[0] !== "")
-    return;
-  const parent = frames[0];
-  const cells = frames.slice(1).map((frame, index) => ({ ...frame, text: texts[index + 1] }));
-  if (cells.some((cell) => !cell.width || !cell.height || cell.x < 0 || cell.y < 0 || cell.x + cell.width > parent.width || cell.y + cell.height > parent.height))
-    return;
-  const xs = [...new Set(cells.flatMap((cell) => [cell.x, cell.x + cell.width]))].sort((a, b) => a - b);
-  const ys = [...new Set(cells.flatMap((cell) => [cell.y, cell.y + cell.height]))].sort((a, b) => a - b);
-  if (xs.length < 3 || ys.length < 3 || xs.length > 65 || ys.length > 65)
-    return;
-  const rows = Array.from({ length: ys.length - 1 }, () => Array(xs.length - 1));
-  for (const cell of cells) {
-    const x = xs.indexOf(cell.x), y = ys.indexOf(cell.y);
-    const width = xs.indexOf(cell.x + cell.width) - x;
-    const height = ys.indexOf(cell.y + cell.height) - y;
-    for (let row = y; row < y + height; row++) {
-      for (let column = x; column < x + width; column++) {
-        if (rows[row][column] !== void 0)
-          return;
-        if (column > x)
-          rows[row][column] = "\u2190M\u2190";
-        else if (row > y)
-          rows[row][column] = "\u2191M\u2191";
-        else
-          rows[row][column] = escapeTableCell(cell.text);
-      }
-    }
-  }
-  if (rows.some((row) => row.includes(void 0)))
-    return;
-  const lines = rows.map((row) => `| ${row.join(" | ")} |`);
-  lines.splice(1, 0, `| ${rows[0].map(() => "---").join(" | ")} |`);
-  return lines.join("\n") + "\n";
-}
-function readNotes(file) {
-  const notes = /* @__PURE__ */ new Map();
-  const stream = import_cfb.default.find(file, "/Note")?.content;
-  if (!stream)
-    return notes;
-  const bytes = Buffer.from(stream);
-  if (bytes.length < 10 || u32(bytes, 0) !== 131074)
-    return notes;
-  const count = bytes.readUInt16BE(8);
-  let offset = 10;
-  for (let index = 0; index < count && offset + 154 <= bytes.length; index++) {
-    const id = bytes.readUInt16BE(offset);
-    const end = offset + 6 + u32(bytes, offset + 2);
-    const textStart = offset + 154;
-    if (end < textStart || end > bytes.length)
-      break;
-    const units = u32(bytes, offset + 149);
-    if (u32(bytes, offset + 141) === 227 && u32(bytes, offset + 145) === 45 && units <= (end - textStart) / 2) {
-      const text = bytes.toString("utf16le", textStart, textStart + units * 2).replace(/\r\n?/g, "\n").trim().replace(/[\u0000-\u0009\u000b-\u001f]/g, "").replace(/[\\`*_\[\]<>]/g, "\\$&").replace(/\n/g, "\n    ");
-      if (text)
-        notes.set(id, text);
-    }
-    offset = end;
-  }
-  return notes;
-}
-var IMAGE_FORMATS = [
-  { extension: "jpg", start: Buffer.from("ffd8ff", "hex"), end: Buffer.from("ffd9", "hex") },
-  { extension: "png", start: Buffer.from("89504e470d0a1a0a", "hex"), end: Buffer.from("0000000049454e44ae426082", "hex") }
-];
-function readEmbeddedImage(index, bytes) {
-  for (const format of IMAGE_FORMATS) {
-    const offset = bytes.indexOf(format.start, 4);
-    if (offset === -1)
-      continue;
-    const length = bytes.readUInt32LE(offset - 4);
-    if (length < format.start.length + format.end.length || length > bytes.length - offset)
-      continue;
-    const end = offset + length;
-    if (!bytes.subarray(end - format.end.length, end).equals(format.end))
-      continue;
-    return { index, extension: format.extension, data: bytes.subarray(offset, end) };
-  }
-}
-function convertJtd(input, options) {
-  if (input.byteLength > MAX_INPUT)
-    throw new Error("Input exceeds 64 MiB limit");
-  let file;
-  try {
-    file = import_cfb.default.read(Buffer.from(input), { type: "buffer" });
-  } catch {
-    throw new Error("Invalid or unsupported compound file");
-  }
-  const entry = import_cfb.default.find(file, "/DocumentText");
-  if (!entry?.content)
-    throw new Error("DocumentText stream not found; compressed or unsupported JTD");
-  const parts = unpack(Buffer.from(entry.content));
-  const words = textUnits(parts);
-  const images = [];
-  const imagePaths = /* @__PURE__ */ new Map();
-  const warnings = ["Experimental extraction: formatting, tables, images and other elements may be missing."];
-  if (options?.imagePath) {
-    const candidates = file.FullPaths.flatMap((path, position) => {
-      const match = /^[^/]+\/EmbedItems\/Embedding ([1-9]\d*)\/Contents$/i.exec(path);
-      const entry2 = file.FileIndex[position];
-      const index = match ? Number(match[1]) - 1 : -1;
-      return Number.isSafeInteger(index) && index >= 0 && entry2?.type === 2 && entry2.content ? [{ index, bytes: Buffer.from(entry2.content) }] : [];
-    }).sort((left, right) => left.index - right.index);
-    for (const { index, bytes } of candidates) {
-      const image = readEmbeddedImage(index, bytes);
-      if (!image) {
-        warnings.push(`Embedding ${index + 1} has an unsupported or incomplete image payload.`);
-        continue;
-      }
-      images.push(image);
-      imagePaths.set(index, options.imagePath(image));
-    }
-  }
-  let appended = "";
-  let table;
-  try {
-    const boxes = extractBoxTexts(file);
-    if (boxes.some(Boolean)) {
-      const grid = renderBoxGrid(boxes, readTextFrames(file));
-      if (grid) {
-        const references = words.flatMap((_, i) => isEmbeddedReference(words, i) ? [i] : []);
-        const offset = references[0];
-        if (references.length === 1 && words[offset + 8] === 0 && words[offset + 9] === 0 && !import_cfb.default.find(file, "/EmbedItems/EmbeddingInfo")) {
-          table = { offset, markdown: grid };
-        } else {
-          appended = "\n" + grid;
-        }
-        warnings.push("A text box grid was rendered as a table based on geometry; check its position and structure.");
-      } else {
-        appended = "\n" + boxes.filter(Boolean).map((text) => text.replace(/([\\`*_\[\]<>])/g, "\\$1")).join("\n\n") + "\n";
-        warnings.push("Text boxes are appended in storage order; their original position and table structure are not preserved.");
-      }
-    }
-  } catch {
-    warnings.push("Text boxes could not be extracted and may be missing.");
-  }
-  const markdown = render(words, true, readCharacterStyles(parts, words.length), imagePaths, readNotes(file), table) + appended;
-  return { markdown, warnings, images };
-}
-
-// dist/cli.js
-var help = `miku-jtd2md - local-first Ichitaro JTD to Markdown converter
-
-USAGE
-  miku-jtd2md <input.jtd> [options]
-  miku-jtd2md --help
-  miku-jtd2md --version
-
-CONTRACT
-  Read one local JTD document (up to 64 MiB).
-  Write UTF-8 Markdown to stdout by default. Warnings and errors go to stderr.
-  Use --out to save Markdown to a file. --summary adds text to stdout.
-  When --out is omitted, --summary mixes summary text with Markdown.
-  Parent directories are created. Existing files are protected.
-
-OPTIONS
-  --out <file>          Write Markdown to a new file.
-  --assets-dir <dir>    Export embedded images and manifest.json to a new directory.
-  --front-matter <mode>  include (default) or exclude YAML metadata.
-  --summary             Print counts and warnings to stdout.
-  --summary-out <file>  Write the summary to a new file.
-  --verbose             Report input, output and elapsed time to stderr.
-  --version             Show product name and version. Use alone.
-  --help                Show this help. Use alone.
-
-OUTPUTS
-  Markdown with YAML metadata by default. Supported tables are placed
-  at their detected position, or appended when the position is unknown.
-  With --assets-dir, supported JPEG and PNG images are exported with a
-  manifest. Links are relative to --out, or to the current directory for
-  stdout. Extraction is experimental. Check the result against the source.
-
-EXAMPLES
-  miku-jtd2md sample.jtd
-  miku-jtd2md sample.jtd --out results/sample.md --assets-dir results/assets
-  miku-jtd2md sample.jtd --front-matter exclude --summary-out report.txt
-
-EXIT CODES
-  0  Success, help or version
-  1  Invalid arguments, file or conversion error`;
 var UsageError = class extends Error {
 };
 function parseCommand(args) {
@@ -2578,29 +1976,19 @@ function parseCommand(args) {
     throw error;
   }
 }
+
+// dist/cli-output.js
+import { mkdir, open, rmdir, unlink } from "node:fs/promises";
+import { basename, dirname, relative, resolve as resolve2, sep } from "node:path";
 function imageFilename(image) {
   return `image${image.index + 1}.${image.extension}`;
 }
-async function main(args) {
-  if (args.length === 1 && args[0] === "--help") {
-    console.log(help);
-    return;
-  }
-  const pkg = { "name": "miku-jtd2md", "version": "0.3.3" };
-  if (args.length === 1 && args[0] === "--version") {
-    console.log(pkg.name, pkg.version);
-    return;
-  }
-  const { input, output, assetsDir, summaryPath, summary, verbose, mode } = parseCommand(args);
-  const start = performance.now();
-  if (verbose)
-    console.error("verbose: reading", input);
-  const result = convertJtd(await readFile(input), assetsDir ? {
-    imagePath: (image) => {
-      const target = resolve(assetsDir, imageFilename(image));
-      return relative(output ? dirname(resolve(output)) : process.cwd(), target).split(sep).map((segment) => encodeURIComponent(segment).replace(/[()]/g, (char) => char === "(" ? "%28" : "%29")).join("/");
-    }
-  } : void 0);
+function imageMarkdownPath(image, assetsDir, markdownPath) {
+  const target = resolve2(assetsDir, imageFilename(image));
+  const markdownDir = markdownPath ? dirname(resolve2(markdownPath)) : process.cwd();
+  return relative(markdownDir, target).split(sep).map((segment) => encodeURIComponent(segment).replace(/[()]/g, (char) => char === "(" ? "%28" : "%29")).join("/");
+}
+function addFrontMatter(markdown, input, pkg) {
   const metadata = [
     "---",
     "title: " + JSON.stringify(basename(input)),
@@ -2612,13 +2000,17 @@ async function main(args) {
     "",
     ""
   ].join("\n");
-  const markdown = mode === "include" ? metadata + result.markdown : result.markdown;
-  const report = [
+  return metadata + markdown;
+}
+function formatSummary(markdown, warnings) {
+  return [
     "markdownBytes: " + Buffer.byteLength(markdown),
-    "warnings: " + result.warnings.length,
-    ...result.warnings.map((message) => "Warning: " + message),
+    "warnings: " + warnings.length,
+    ...warnings.map((message) => "Warning: " + message),
     ""
   ].join("\n");
+}
+async function writeOutputFiles({ assetsDir, output, summaryPath, markdown, report, images }) {
   const createdFiles = [];
   let createdAssetsDir;
   async function writeNewFile(path, content) {
@@ -2633,20 +2025,20 @@ async function main(args) {
   }
   try {
     if (assetsDir) {
-      await mkdir(dirname(resolve(assetsDir)), { recursive: true });
+      await mkdir(dirname(resolve2(assetsDir)), { recursive: true });
       await mkdir(assetsDir);
       createdAssetsDir = assetsDir;
-      const assets = result.images.map((image) => ({
+      const assets = images.map((image) => ({
         kind: "image",
         sourcePath: `EmbedItems/Embedding ${image.index + 1}/Contents`,
         path: imageFilename(image),
         mediaType: image.extension === "jpg" ? "image/jpeg" : "image/png",
         size: image.data.byteLength
       }));
-      for (const image of result.images) {
-        await writeNewFile(resolve(assetsDir, imageFilename(image)), image.data);
+      for (const image of images) {
+        await writeNewFile(resolve2(assetsDir, imageFilename(image)), image.data);
       }
-      await writeNewFile(resolve(assetsDir, "manifest.json"), JSON.stringify({ version: 1, assets }, null, 2) + "\n");
+      await writeNewFile(resolve2(assetsDir, "manifest.json"), JSON.stringify({ version: 1, assets }, null, 2) + "\n");
     }
     if (output)
       await writeNewFile(output, markdown);
@@ -2656,12 +2048,837 @@ async function main(args) {
     const cleanup = await Promise.allSettled(createdFiles.map((path) => unlink(path)));
     if (createdAssetsDir)
       cleanup.push(...await Promise.allSettled([rmdir(createdAssetsDir)]));
-    for (const result2 of cleanup) {
-      if (result2.status === "rejected")
-        console.error("Cleanup failed:", result2.reason.message);
+    for (const result of cleanup) {
+      if (result.status === "rejected")
+        console.error("Cleanup failed:", result.reason.message);
     }
     throw error;
   }
+}
+
+// dist/index.js
+var import_cfb3 = __toESM(require_cfb(), 1);
+
+// dist/images.js
+var IMAGE_FORMATS = [
+  { extension: "jpg", start: Buffer.from("ffd8ff", "hex"), end: Buffer.from("ffd9", "hex") },
+  { extension: "png", start: Buffer.from("89504e470d0a1a0a", "hex"), end: Buffer.from("0000000049454e44ae426082", "hex") }
+];
+function readEmbeddedImage(index, bytes) {
+  for (const format of IMAGE_FORMATS) {
+    const offset = bytes.indexOf(format.start, 4);
+    if (offset === -1)
+      continue;
+    const length = bytes.readUInt32LE(offset - 4);
+    if (length < format.start.length + format.end.length || length > bytes.length - offset)
+      continue;
+    const end = offset + length;
+    if (!bytes.subarray(end - format.end.length, end).equals(format.end))
+      continue;
+    return { index, extension: format.extension, data: bytes.subarray(offset, end) };
+  }
+}
+function extractImages(file, imagePath, warnings) {
+  const images = [];
+  const imagePaths = /* @__PURE__ */ new Map();
+  const candidates = file.FullPaths.flatMap((path, position) => {
+    const match = /^[^/]+\/EmbedItems\/Embedding ([1-9]\d*)\/Contents$/i.exec(path);
+    const entry = file.FileIndex[position];
+    const index = match ? Number(match[1]) - 1 : -1;
+    return Number.isSafeInteger(index) && index >= 0 && entry?.type === 2 && entry.content ? [{ index, bytes: Buffer.from(entry.content) }] : [];
+  }).sort((left, right) => left.index - right.index);
+  for (const { index, bytes } of candidates) {
+    const image = readEmbeddedImage(index, bytes);
+    if (!image) {
+      warnings.push(`Embedding ${index + 1} has an unsupported or incomplete image payload.`);
+      continue;
+    }
+    images.push(image);
+    imagePaths.set(index, imagePath(image));
+  }
+  return { images, imagePaths };
+}
+
+// dist/markdown-text.js
+function escapeMarkdownText(text) {
+  return text.replace(/([\\`*_\[\]<>])/g, "\\$1");
+}
+
+// dist/text-records.js
+function readRuby(words, offset) {
+  if (words[offset + 1] !== 0 || words[offset + 2] !== 12 || words[offset + 4] !== 5 || words[offset + 6] !== 517 || words[offset + 11] !== 31)
+    return;
+  let cursor = offset + 12;
+  const fields = [];
+  for (const [kind, selector] of [[0, 3], [1, 130]]) {
+    if (words[cursor] !== 28 || words[cursor + 1] !== 1 || words[cursor + 2] !== 7 || words[cursor + 4] !== kind || words[cursor + 5] !== selector || words[cursor + 6] !== 29)
+      return;
+    let end = cursor + 7;
+    let text = "";
+    while (words[end] >= 32)
+      text += String.fromCharCode(words[end++]);
+    if (!text || words[end] !== 30 || words[end + 1] !== 5 || words[end + 4] !== 31)
+      return;
+    fields.push(text);
+    cursor = end + 5;
+  }
+  return { base: fields[0], reading: fields[1], end: cursor };
+}
+function readParagraphAttributes(words, offset, end) {
+  let style = -1, listType = -1, level = 0;
+  for (let p = offset + 4; p + 1 < end; ) {
+    const tag = words[p], count = words[p + 1];
+    if (tag === 65535 || p + 2 + count > end)
+      break;
+    if (tag === 0 && count === 1)
+      style = words[p + 2];
+    if (tag === 80 && count === 2)
+      level = words[p + 2];
+    if (tag === 163 && count === 2)
+      listType = words[p + 2];
+    p += 2 + count;
+  }
+  return { style, listType, level };
+}
+var COMMENT_MARKER = [28, 1, 7, 0, 0, 1, 29, 8251, 30, 5, 0, 1, 31];
+function readCommentReference(words, offset) {
+  if (words[offset + 1] !== 0 || words[offset + 2] !== 13 || words[offset + 4] !== 25 || words[offset + 6] !== 263 || words[offset + 7] !== 81 || words[offset + 12] !== 31)
+    return;
+  const marker = offset + 13;
+  if (!COMMENT_MARKER.every((unit, index) => words[marker + index] === unit))
+    return;
+  return { id: words[offset + 8], end: marker + COMMENT_MARKER.length };
+}
+function readVisibilityChange(words, offset) {
+  if (words[offset + 1] !== 1 || words[offset + 2] !== 7 || words[offset + 6] !== 29)
+    return;
+  return words[offset + 4] === 1;
+}
+function isTextFieldEnd(words, offset) {
+  return words[offset] === 30 && words[offset + 1] === 5 && words[offset + 4] === 31;
+}
+
+// dist/hyperlink.js
+function isHyperlinkStart(words, offset) {
+  return words[offset + 1] === 0 && words[offset + 2] === 12 && words[offset + 4] === 72 && words[offset + 6] === 805;
+}
+function readHyperlink(words, start) {
+  if (words[start + 1] !== 1 || words[start + 2] !== 7 || words[start + 4] !== 0 || words[start + 5] !== 1)
+    return;
+  const fields = [];
+  let cursor = start;
+  for (const type of [0, 1, 2]) {
+    if (words[cursor] !== 28 || words[cursor + 1] !== 1 || words[cursor + 2] !== 7 || words[cursor + 4] !== type)
+      break;
+    const end = words.indexOf(30, cursor + 7);
+    if (end < 0 || words[end + 1] !== 5 || words[end + 4] !== 31)
+      break;
+    const values = words.slice(cursor + 7, end);
+    if (values.some((value) => value < 32))
+      break;
+    fields.push(values.map((value) => String.fromCharCode(value)).join(""));
+    cursor = end + 5;
+  }
+  if (fields.length === 3)
+    return { label: fields[0], target: fields[1], end: cursor };
+}
+
+// dist/embedded-reference.js
+function isEmbeddedReference(words, i) {
+  return words[i] === 28 && words[i + 1] === 0 && words[i + 2] === 14 && words[i + 4] === 48 && words[i + 5] === 65535 && words[i + 6] === 1287 && words[i + 7] === 18 && words[i + 13] === 31;
+}
+function findOnlyEmbeddedReference(words) {
+  let offset;
+  for (let index = 0; index < words.length; index++) {
+    if (!isEmbeddedReference(words, index))
+      continue;
+    if (offset !== void 0)
+      return;
+    offset = index;
+  }
+  return offset;
+}
+
+// dist/markdown-table.js
+function escapeTableCell(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/([\\|`*_\[\]~])/g, "\\$1").replace(/\n/g, "<br>");
+}
+function renderMarkdownTable(rows, columnCount) {
+  const lines = rows.map((row) => `| ${row.join(" | ")} |`);
+  lines.splice(1, 0, `| ${Array(columnCount).fill("---").join(" | ")} |`);
+  return lines.join("\n");
+}
+
+// dist/ruled-table.js
+function isRuledParagraph(words, offset) {
+  const length = words[offset + 2];
+  if (words[offset] !== 28 || words[offset + 1] !== 16 || length < 17 || words[offset + length - 1] !== 31)
+    return false;
+  if (words[offset + 5] === 1 && words[offset + 7] === 2 && words[offset + 8] === 3 && words[offset + 12] === 143)
+    return true;
+  return isExtendedRuledParagraph(words, offset, length);
+}
+function isExtendedRuledParagraph(words, offset, length) {
+  if (words[offset + length - 4] !== length || words[offset + length - 2] !== 16)
+    return false;
+  const tag = extendedGeometryOffset(words, offset);
+  const geometryLength = words[tag + 1];
+  const terminator = offset + length - 6;
+  return words[tag] === 143 && geometryLength >= 5 && tag + 2 + geometryLength === terminator && words[terminator] === 65535 && words[terminator + 1] === 0;
+}
+function extendedGeometryOffset(words, offset) {
+  let tag = offset + 4;
+  if (words[tag] === 36 && words[tag + 1] === 1 && words[tag + 2] === 1)
+    tag += 3;
+  else if (words[tag] === 32 && words[tag + 1] === 4)
+    tag += 6;
+  else if (words[tag] === 42 && (words[tag + 1] === 4 || words[tag + 1] === 6)) {
+    tag += 2 + words[tag + 1];
+  }
+  return tag;
+}
+function standaloneRuledLineCell(words, offset) {
+  const length = words[offset + 2];
+  if (!isExtendedRuledParagraph(words, offset, length))
+    return;
+  const cell = offset + length;
+  const width = words[extendedGeometryOffset(words, offset) + 2];
+  if (!isRuledCell(words, cell) || width <= 0 || words[cell + 4] !== 0 || words[cell + 5] !== width)
+    return;
+  let end = cell + 12;
+  while (words[end] >= 32)
+    end++;
+  if (words[end] === 14)
+    return cell;
+}
+function isRuledCell(words, offset) {
+  return words[offset] === 28 && words[offset + 1] === 48 && words[offset + 2] === 12 && words[offset + 6] === 255 && words[offset + 11] === 31;
+}
+function readRuledRows(words, start) {
+  const rows = [];
+  let cursor = start;
+  const extended = isExtendedRuledParagraph(words, start, words[start + 2]);
+  while (isRuledParagraph(words, cursor) && isExtendedRuledParagraph(words, cursor, words[cursor + 2]) === extended) {
+    let p = cursor + words[cursor + 2];
+    const cells = [];
+    while (isRuledCell(words, p)) {
+      const left = words[p + 4], right = words[p + 5];
+      const textStart = p + 12;
+      p = textStart;
+      while (words[p] >= 32 || words[p] === 10)
+        p++;
+      if (left >= right)
+        return;
+      const text = Buffer.from(words.slice(textStart, p).flatMap((word) => [word & 255, word >>> 8])).toString("utf16le");
+      const previous = cells.at(-1);
+      if (previous?.left === left && previous.right === right) {
+        previous.text += text;
+        continue;
+      }
+      if (previous && (extended ? left <= previous.right : left !== previous.right + 2))
+        return;
+      cells.push({ left, right, text });
+    }
+    if (!cells.length || words[p] !== 14)
+      break;
+    rows.push(cells);
+    cursor = p + 1;
+  }
+  return { end: cursor, rows, extended };
+}
+function reconstructGrid(rows, extended) {
+  if (rows.length < 2)
+    return;
+  const starts = [...new Set(rows.flatMap((row) => row.map((cell) => cell.left)))].sort((a, b) => a - b);
+  const end = rows[0].at(-1).right;
+  if (starts.length < 2 || starts.length > 64 || rows.some((row) => row[0].left !== starts[0] || row.at(-1).right !== end))
+    return;
+  const grid = [];
+  for (const row of rows) {
+    const columns = [];
+    for (const cell of row) {
+      if (extended)
+        while (starts[columns.length] < cell.left)
+          columns.push("");
+      if (starts[columns.length] !== cell.left)
+        return;
+      const text = cell.text.replace(/^\n+|\n+$/g, "").replace(/\n+/g, " ");
+      columns.push(escapeTableCell(text));
+      while (starts[columns.length] < cell.right)
+        columns.push("\u2190M\u2190");
+      const next = starts[columns.length];
+      if (next === void 0) {
+        if (cell.right !== end)
+          return;
+      } else if (extended ? next - cell.right < 2 || next - cell.right > 4 : cell.right !== next - 2)
+        return;
+    }
+    grid.push(columns);
+  }
+  return { grid, columnCount: starts.length };
+}
+function readRuledTable(words, start) {
+  const table = readRuledRows(words, start);
+  if (!table)
+    return;
+  const reconstructed = reconstructGrid(table.rows, table.extended);
+  if (!reconstructed)
+    return;
+  return {
+    end: table.end,
+    markdown: renderMarkdownTable(reconstructed.grid, reconstructed.columnCount)
+  };
+}
+
+// dist/markdown-renderer.js
+function styleTags(flags) {
+  if (!(flags & 2147483648))
+    return [];
+  const tags = [];
+  const bold = flags >>> 26 & 3;
+  const italic = flags >>> 28 & 3;
+  if (bold === 1 || bold === 2)
+    tags.push("strong");
+  if (italic === 1 || italic === 2)
+    tags.push("em");
+  if (flags & 16)
+    tags.push("ins");
+  if (flags & 64)
+    tags.push("del");
+  return tags;
+}
+function escapeRubyText(text) {
+  return text.replace(/[&<>`*_~]/g, (char) => `&#${char.charCodeAt(0)};`);
+}
+function renderMarkdown(words, options = {}) {
+  return renderText(words, options);
+}
+function renderPlainText(words) {
+  return renderText(words, { escapeMarkdown: false });
+}
+function renderText(words, { escapeMarkdown = true, styles, imagePaths, notes, table, warnings }) {
+  let out = "", hide = false;
+  let prefix = "";
+  let linkPending = false;
+  let hasUnrenderedRuledCell = false;
+  let standaloneCell;
+  const usedNotes = /* @__PURE__ */ new Map();
+  let openTags = [];
+  function flushPrefix() {
+    if (!prefix)
+      return;
+    out += "" + prefix + "";
+    prefix = "";
+  }
+  function closeStyles() {
+    for (const tag of openTags.reverse())
+      out += `</${tag}>`;
+    openTags = [];
+  }
+  for (let i = 0; i < words.length; i++) {
+    const c = words[i];
+    if (c === 28) {
+      const cls = words[i + 1];
+      const len = words[i + 2];
+      const comment = notes?.size ? readCommentReference(words, i) : void 0;
+      const noteText = comment && notes?.get(comment.id);
+      if (comment && noteText !== void 0) {
+        closeStyles();
+        usedNotes.set(comment.id, noteText);
+        out += `[^comment-${comment.id + 1}]`;
+        i = comment.end - 1;
+        continue;
+      }
+      if (table?.offset === i) {
+        closeStyles();
+        out += `
+${table.markdown.trimEnd().replaceAll("\n", "\x07")}
+`;
+      } else if (escapeMarkdown && isEmbeddedReference(words, i)) {
+        const path = imagePaths?.get(words[i + 8]);
+        if (path) {
+          closeStyles();
+          out += `![](${path})`;
+        }
+      }
+      if (escapeMarkdown && !hide) {
+        const ruby = readRuby(words, i);
+        if (ruby) {
+          flushPrefix();
+          closeStyles();
+          out += `<ruby>${escapeRubyText(ruby.base)}<rt>${escapeRubyText(ruby.reading)}</rt></ruby>`;
+          i = ruby.end - 1;
+          continue;
+        }
+      }
+      if (escapeMarkdown && isHyperlinkStart(words, i))
+        linkPending = true;
+      if (escapeMarkdown && linkPending) {
+        const link = readHyperlink(words, i);
+        if (link) {
+          const label = escapeMarkdownText(link.label);
+          const target = link.target;
+          flushPrefix();
+          closeStyles();
+          if (/^https?:\/\//i.test(target)) {
+            const safe = encodeURI(target).replace(/[()]/g, (c2) => c2 === "(" ? "%28" : "%29");
+            out += `[${label}](${safe})`;
+          } else {
+            out += `${label}`;
+          }
+          i = link.end - 1;
+          linkPending = false;
+          continue;
+        }
+      }
+      const hidden = readVisibilityChange(words, i);
+      if (hidden !== void 0) {
+        hide = hidden;
+        i += len - 1;
+        continue;
+      }
+      if (!len || i + len > words.length || words[i + len - 1] !== 31) {
+        throw new Error("Unsupported or malformed text record");
+      }
+      if (escapeMarkdown && isRuledParagraph(words, i)) {
+        const table2 = readRuledTable(words, i);
+        if (table2) {
+          closeStyles();
+          out += `
+${table2.markdown.replaceAll("\n", "\x07")}
+`;
+          i = table2.end - 1;
+          continue;
+        }
+      }
+      if (escapeMarkdown && isRuledCell(words, i) && i !== standaloneCell) {
+        hasUnrenderedRuledCell = true;
+      }
+      if (escapeMarkdown && cls === 16) {
+        standaloneCell = standaloneRuledLineCell(words, i);
+        linkPending = false;
+        const { style, listType, level } = readParagraphAttributes(words, i, i + len - 4);
+        prefix = listType >= 0 && listType <= 2 && level > 0 && level <= 10 ? "    ".repeat(level - 1) + (listType === 1 ? "1. " : "- ") : style >= 1 && style <= 6 ? "#".repeat(style) + " " : "";
+      }
+      i += len - 1;
+      continue;
+    }
+    if (isTextFieldEnd(words, i)) {
+      hide = false;
+      i += 4;
+      continue;
+    }
+    if (hide)
+      continue;
+    if (c === 10 || c === 14 || c === 12) {
+      closeStyles();
+      out += escapeMarkdown ? String.fromCharCode(c) : "\n";
+      prefix = "";
+    } else if (c === 9) {
+      out += "	";
+    } else if (c >= 32) {
+      flushPrefix();
+      const nextTags = styles ? styleTags(styles[i] ?? 0) : [];
+      if (nextTags.join() !== openTags.join()) {
+        closeStyles();
+        for (const tag of nextTags)
+          out += `<${tag}>`;
+        openTags = nextTags;
+      }
+      out += String.fromCharCode(c);
+    }
+  }
+  closeStyles();
+  if (!escapeMarkdown)
+    return out.replace(/\r/g, "").replace(/\n*$/, "") + "\n";
+  if (hasUnrenderedRuledCell) {
+    warnings?.push("Some ruled table cells were emitted as text; check table structure and reading order.");
+  }
+  return renderBlocks(out, usedNotes);
+}
+function renderBlockBody(body) {
+  return body.split(/[\f\u000e]/).map((segment) => {
+    const fragments = segment.split(/(\u0003<\/?(?:strong|em|ins|del)>\u0004|\u0005[^\u0006]*\u0006)/);
+    const text = fragments.map((fragment) => {
+      if (/^[\u0003\u0005]/.test(fragment))
+        return fragment.slice(1, -1);
+      return escapeMarkdownText(fragment);
+    }).join("");
+    return text.replace(/^(\s*)(#{1,6}\s|>\s|[-+*]\s|\d+[.)]\s)/, "$1\\$2");
+  }).join("\n");
+}
+function renderBlocks(out, usedNotes) {
+  const lines = out.replace(/\r/g, "").split("\n");
+  const result = [];
+  let previousList = false;
+  for (const line of lines) {
+    const match = line.match(/^\u0001([^\u0002]*)\u0002/);
+    const prefix = match?.[1] ?? "";
+    const body = renderBlockBody(line.slice(match?.[0].length ?? 0));
+    const list = prefix.endsWith("- ") || prefix.endsWith("1. ");
+    if (body.trim()) {
+      if (result.length && !(previousList && list))
+        result.push("");
+      result.push(prefix + body.replaceAll("<strong>", "**").replaceAll("</strong>", "**").replaceAll("<em>", "*").replaceAll("</em>", "*").replaceAll("<del>", "~~").replaceAll("</del>", "~~"));
+      previousList = list;
+    }
+  }
+  if (usedNotes.size) {
+    result.push("");
+    for (const [id, noteText] of usedNotes) {
+      const text = escapeMarkdownText(noteText).replace(/\n/g, "\n    ");
+      result.push(`[^comment-${id + 1}]: ${text}`);
+    }
+  }
+  return result.join("\n").replaceAll("\x07", "\n") + "\n";
+}
+
+// dist/notes.js
+var import_cfb = __toESM(require_cfb(), 1);
+
+// dist/binary.js
+function u32(b, p) {
+  if (p < 0 || p + 4 > b.length)
+    throw new Error("Truncated JTD stream");
+  return b.readUInt32BE(p);
+}
+
+// dist/notes.js
+function readNotes(file) {
+  const notes = /* @__PURE__ */ new Map();
+  const stream = import_cfb.default.find(file, "/Note")?.content;
+  if (!stream)
+    return notes;
+  const bytes = Buffer.from(stream);
+  if (bytes.length < 10 || u32(bytes, 0) !== 131074)
+    return notes;
+  const count = bytes.readUInt16BE(8);
+  let offset = 10;
+  for (let index = 0; index < count && offset + 154 <= bytes.length; index++) {
+    const id = bytes.readUInt16BE(offset);
+    const end = offset + 6 + u32(bytes, offset + 2);
+    const textStart = offset + 154;
+    if (end < textStart || end > bytes.length)
+      break;
+    const units = u32(bytes, offset + 149);
+    if (u32(bytes, offset + 141) === 227 && u32(bytes, offset + 145) === 45 && units <= (end - textStart) / 2) {
+      const text = bytes.toString("utf16le", textStart, textStart + units * 2).replace(/\r\n?/g, "\n").trim().replace(/[\u0000-\u0009\u000b-\u001f]/g, "");
+      if (text)
+        notes.set(id, text);
+    }
+    offset = end;
+  }
+  return notes;
+}
+
+// dist/text-boxes.js
+var import_cfb2 = __toESM(require_cfb(), 1);
+
+// dist/text-stream.js
+function signature(b, s) {
+  return b.subarray(0, 8).toString("ascii") === s;
+}
+function unpack(source) {
+  if (!signature(source, "SsmgV.01"))
+    throw new Error("Unsupported DocumentText format");
+  const headerSize = 20;
+  const entrySize = 20;
+  const partCount = u32(source, 8);
+  const blockSize = u32(source, 12);
+  const blockCount = u32(source, 16);
+  if (blockSize !== 256 || partCount > 65536 || blockCount > Math.floor((source.length - headerSize) / blockSize)) {
+    throw new Error("Invalid block store");
+  }
+  let offset = headerSize + blockCount * blockSize;
+  const parts = [];
+  for (let index = 0; index < partCount; index++) {
+    const id = u32(source, offset);
+    const byteLength = u32(source, offset + 8);
+    const referenceCount = u32(source, offset + 12);
+    const repeatedCount = u32(source, offset + 16);
+    offset += entrySize;
+    if (id >= partCount || parts[id] || referenceCount !== repeatedCount || referenceCount > blockCount || byteLength > referenceCount * blockSize || offset + referenceCount * 4 > source.length) {
+      throw new Error("Invalid block directory");
+    }
+    const chunks = [];
+    for (let reference = 0; reference < referenceCount; reference++, offset += 4) {
+      const block = u32(source, offset);
+      if (block >= blockCount)
+        throw new Error("Invalid block reference");
+      const start = headerSize + block * blockSize;
+      chunks.push(source.subarray(start, start + blockSize));
+    }
+    parts[id] = Buffer.concat(chunks).subarray(0, byteLength);
+  }
+  if (!parts[0])
+    throw new Error("Missing text stream");
+  return parts;
+}
+function* readPieces(parts) {
+  const directory = parts[0];
+  const count = u32(directory, 8);
+  if (count > (directory.length - 12) / 8)
+    throw new Error("Invalid piece list");
+  for (let index = 0; index < count; index++) {
+    const offset = 12 + index * 8;
+    const wordCount = u32(directory, offset);
+    const source = parts[u32(directory, offset + 4)];
+    if (!source)
+      throw new Error("Missing text piece");
+    yield { source, wordCount };
+  }
+}
+function textUnits(parts) {
+  const first = parts[0];
+  const words = [];
+  function append(source, start, wordCount) {
+    if (wordCount > (source.length - start) / 2)
+      throw new Error("Truncated text");
+    for (let index = 0; index < wordCount; index++) {
+      words.push(source.readUInt16BE(start + index * 2));
+    }
+  }
+  if (signature(first, "TextV.01")) {
+    append(first, 12, u32(first, 8));
+  } else if (signature(first, "QLSTV.01")) {
+    for (const { source, wordCount } of readPieces(parts))
+      append(source, 0, wordCount);
+  } else {
+    throw new Error("Unsupported text format");
+  }
+  return words;
+}
+function readCharacterStyles(parts, wordCount) {
+  const source = parts[0];
+  if (signature(source, "TextV.01"))
+    return readPieceStyles(source, 12, wordCount);
+  if (!signature(source, "QLSTV.01"))
+    return;
+  const styles = [];
+  for (const piece of readPieces(parts)) {
+    const pieceStyles = readPieceStyles(piece.source, 0, piece.wordCount);
+    if (!pieceStyles)
+      return;
+    for (const flags of pieceStyles)
+      styles.push(flags);
+  }
+  return styles.length === wordCount ? styles : void 0;
+}
+function readPieceStyles(source, textOffset, wordCount) {
+  let offset = textOffset + wordCount * 2;
+  const styles = [];
+  let flags = 0;
+  while (offset < source.length && styles.length < wordCount) {
+    const event = source[offset++];
+    if (event === 0) {
+      if (offset + 4 > source.length)
+        return;
+      const count = source.readUInt32BE(offset);
+      offset += 4;
+      if (count > wordCount - styles.length)
+        return;
+      for (let i = 0; i < count; i++)
+        styles.push(flags);
+    } else if (event === 254) {
+      while (offset < source.length && source[offset] !== 255) {
+        if (offset + 2 > source.length)
+          return;
+        const id = source[offset++], length = source[offset++];
+        if (offset + length > source.length)
+          return;
+        if (id === 20 && length === 4)
+          flags = source.readUInt32BE(offset);
+        offset += length;
+      }
+      if (offset + 2 > source.length || source[offset] !== 255 || source[offset + 1] !== 0)
+        return;
+      offset += 2;
+      styles.push(flags);
+    } else
+      return;
+  }
+  return styles.length === wordCount ? styles : void 0;
+}
+
+// dist/text-boxes.js
+function readTextFrames(file) {
+  const entry = import_cfb2.default.find(file, "/Frame");
+  if (!entry?.content)
+    return [];
+  const buffer = Buffer.from(entry.content);
+  const frames = [];
+  for (let offset = 8; offset + 4 <= buffer.length; ) {
+    const type = buffer.readUInt16BE(offset);
+    const length = buffer.readUInt16BE(offset + 2);
+    if (length === 0)
+      break;
+    if (offset + 4 + length > buffer.length)
+      throw new Error("Truncated frame");
+    if (type === 258 && length >= 38 && buffer.readUInt16BE(offset + 8) === 2) {
+      frames.push({
+        x: buffer.readInt32BE(offset + 26),
+        y: buffer.readInt32BE(offset + 30),
+        width: buffer.readUInt32BE(offset + 34),
+        height: buffer.readUInt32BE(offset + 38)
+      });
+    }
+    offset += 4 + length;
+  }
+  return frames;
+}
+function extractBoxTexts(file) {
+  const entry = import_cfb2.default.find(file, "/LayoutBoxText");
+  if (!entry?.content)
+    return [];
+  return unpack(Buffer.from(entry.content)).map((part) => {
+    if (!part || !signature(part, "TextV.01"))
+      return "";
+    return renderPlainText(textUnits([part])).trim();
+  });
+}
+function renderBoxGrid(texts, frames) {
+  if (texts.length < 3 || texts.length !== frames.length || texts[0] !== "")
+    return;
+  const parent = frames[0];
+  const cells = frames.slice(1).map((frame, index) => ({ ...frame, text: texts[index + 1] }));
+  if (cells.some((cell) => !cell.width || !cell.height || cell.x < 0 || cell.y < 0 || cell.x + cell.width > parent.width || cell.y + cell.height > parent.height))
+    return;
+  const xs = [...new Set(cells.flatMap((cell) => [cell.x, cell.x + cell.width]))].sort((a, b) => a - b);
+  const ys = [...new Set(cells.flatMap((cell) => [cell.y, cell.y + cell.height]))].sort((a, b) => a - b);
+  if (xs.length < 3 || ys.length < 3 || xs.length > 65 || ys.length > 65)
+    return;
+  const rows = Array.from({ length: ys.length - 1 }, () => Array(xs.length - 1));
+  for (const cell of cells) {
+    const x = xs.indexOf(cell.x), y = ys.indexOf(cell.y);
+    const width = xs.indexOf(cell.x + cell.width) - x;
+    const height = ys.indexOf(cell.y + cell.height) - y;
+    for (let row = y; row < y + height; row++) {
+      for (let column = x; column < x + width; column++) {
+        if (rows[row][column] !== void 0)
+          return;
+        if (column > x)
+          rows[row][column] = "\u2190M\u2190";
+        else if (row > y)
+          rows[row][column] = "\u2191M\u2191";
+        else
+          rows[row][column] = escapeTableCell(cell.text);
+      }
+    }
+  }
+  if (rows.some((row) => row.includes(void 0)))
+    return;
+  return renderMarkdownTable(rows, rows[0].length) + "\n";
+}
+function renderTextBoxes(file, words, warnings) {
+  try {
+    const boxes = extractBoxTexts(file);
+    if (!boxes.some(Boolean))
+      return { appended: "" };
+    const grid = renderBoxGrid(boxes, readTextFrames(file));
+    if (!grid) {
+      const appended = "\n" + boxes.filter(Boolean).map(escapeMarkdownText).join("\n\n") + "\n";
+      warnings.push("Text boxes are appended in storage order; their original position and table structure are not preserved.");
+      return { appended };
+    }
+    const offset = findOnlyEmbeddedReference(words);
+    const inlineOffset = offset !== void 0 && words[offset + 8] === 0 && words[offset + 9] === 0 && !import_cfb2.default.find(file, "/EmbedItems/EmbeddingInfo") ? offset : void 0;
+    warnings.push("A text box grid was rendered as a table based on geometry; check its position and structure.");
+    return inlineOffset !== void 0 ? { appended: "", table: { offset: inlineOffset, markdown: grid } } : { appended: "\n" + grid };
+  } catch {
+    warnings.push("Text boxes could not be extracted and may be missing.");
+    return { appended: "" };
+  }
+}
+
+// dist/index.js
+var MAX_INPUT = 64 * 1024 * 1024;
+function convertJtd(input, options) {
+  if (input.byteLength > MAX_INPUT)
+    throw new Error("Input exceeds 64 MiB limit");
+  let file;
+  try {
+    file = import_cfb3.default.read(Buffer.from(input), { type: "buffer" });
+  } catch {
+    throw new Error("Invalid or unsupported compound file");
+  }
+  const entry = import_cfb3.default.find(file, "/DocumentText");
+  if (!entry?.content)
+    throw new Error("DocumentText stream not found; compressed or unsupported JTD");
+  const parts = unpack(Buffer.from(entry.content));
+  const words = textUnits(parts);
+  const warnings = ["Experimental extraction: formatting, tables, images and other elements may be missing."];
+  const { images, imagePaths } = options?.imagePath ? extractImages(file, (image) => options.imagePath(image), warnings) : { images: [], imagePaths: /* @__PURE__ */ new Map() };
+  const { appended, table } = renderTextBoxes(file, words, warnings);
+  const markdown = renderMarkdown(words, {
+    styles: readCharacterStyles(parts, words.length),
+    imagePaths,
+    notes: readNotes(file),
+    warnings,
+    table
+  }) + appended;
+  return { markdown, warnings, images };
+}
+
+// dist/cli.js
+var help = `miku-jtd2md - local-first Ichitaro JTD to Markdown converter
+
+USAGE
+  miku-jtd2md <input.jtd> [options]
+  miku-jtd2md --help
+  miku-jtd2md --version
+
+CONTRACT
+  Read one local JTD document (up to 64 MiB).
+  Write UTF-8 Markdown to stdout by default. Warnings and errors go to stderr.
+  Use --out to save Markdown to a file. --summary adds text to stdout.
+  When --out is omitted, --summary mixes summary text with Markdown.
+  Parent directories are created. Existing files are protected.
+
+OPTIONS
+  --out <file>          Write Markdown to a new file.
+  --assets-dir <dir>    Export embedded images and manifest.json to a new directory.
+  --front-matter <mode>  include (default) or exclude YAML metadata.
+  --summary             Print counts and warnings to stdout.
+  --summary-out <file>  Write the summary to a new file.
+  --verbose             Report input, output and elapsed time to stderr.
+  --version             Show product name and version. Use alone.
+  --help                Show this help. Use alone.
+
+OUTPUTS
+  Markdown with YAML metadata by default. Supported tables are placed
+  at their detected position, or appended when the position is unknown.
+  With --assets-dir, supported JPEG and PNG images are exported with a
+  manifest. Links are relative to --out, or to the current directory for
+  stdout. Extraction is experimental. Check the result against the source.
+
+EXAMPLES
+  miku-jtd2md sample.jtd
+  miku-jtd2md sample.jtd --out results/sample.md --assets-dir results/assets
+  miku-jtd2md sample.jtd --front-matter exclude --summary-out report.txt
+
+EXIT CODES
+  0  Success, help or version
+  1  Invalid arguments, file or conversion error`;
+async function main(args) {
+  if (args.length === 1 && args[0] === "--help") {
+    console.log(help);
+    return;
+  }
+  const pkg = { "name": "miku-jtd2md", "version": "0.5.0" };
+  if (args.length === 1 && args[0] === "--version") {
+    console.log(pkg.name, pkg.version);
+    return;
+  }
+  const { input, output, assetsDir, summaryPath, summary, verbose, mode } = parseCommand(args);
+  const start = performance.now();
+  if (verbose)
+    console.error("verbose: reading", input);
+  const result = convertJtd(await readFile(input), assetsDir ? {
+    imagePath: (image) => imageMarkdownPath(image, assetsDir, output)
+  } : void 0);
+  const markdown = mode === "include" ? addFrontMatter(result.markdown, input, pkg) : result.markdown;
+  const report = formatSummary(markdown, result.warnings);
+  await writeOutputFiles({ assetsDir, output, summaryPath, markdown, report, images: result.images });
   if (!output)
     process.stdout.write(markdown);
   if (summary)
