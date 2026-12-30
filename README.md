@@ -41,7 +41,9 @@
 | 文字枠や罫線で区切った表 | 行と列を Markdown の表に変換。位置を特定できた表は本文中に、それ以外は末尾に配置 |
 | 結合セル | 左のセルとの結合は `←M←`、上のセルとの結合は `↑M↑` で表示 |
 
-表の位置や画像、文字の並びが重要な文書では、警告とあわせて元文書と変換結果を照合してください。詳しい変換例や対応範囲は [CLI の README](https://github.com/igapyon/miku-jtd2md/blob/v0.6.0/README.md) にあります。
+同梱 CLI 0.7.0 では罫線表の復元範囲が広がり、破損したセル終端からの復旧時には警告が出ます。単一の文書シートから本文を読み取れます。複数シートなどの未対応構成は検出されます。
+
+表の位置や画像、文字の並びが重要な文書では、警告とあわせて元文書と変換結果を照合してください。詳しい変換例や対応範囲は [CLI の README](https://github.com/igapyon/miku-jtd2md/blob/v0.7.0/README.md) にあります。
 
 ## スキルから CLI を起動する仕組み
 
@@ -60,9 +62,9 @@ node "$HOME/.codex/skills/igapyon-miku-jtd2md/lib/run-miku-jtd2md.mjs" ./報告�
 
 ## ビルドと配布
 
-リポジトリのルートで `npm run build` を実行すると、テストと配布物の検証を行い、`bundle/igapyon-miku-jtd2md-skills-0.6.0.zip` を生成します。`npm test` でテストだけを実行できます。CI では Node.js 22 と 24 でビルドします。
+リポジトリのルートで `npm run build` を実行すると、テストと配布物の検証を行い、`bundle/igapyon-miku-jtd2md-skills-0.7.0.zip` を生成します。`npm test` でテストだけを実行できます。CI では Node.js 22 と 24 でビルドします。
 
-スキルと同梱 CLI の版数はともに 0.6.0 です。`package.json` の版数に `v` を付けたタグ（例 `v0.6.0`）で GitHub Release を公開すると、ワークフローが ZIP をビルドして添付します。
+スキルと同梱 CLI の版数はともに 0.7.0 です。`package.json` の版数に `v` を付けたタグ（例 `v0.7.0`）で GitHub Release を公開すると、ワークフローが ZIP をビルドして添付します。
 
 - `skills/igapyon-miku-jtd2md/` に配布するスキルと CLI を収めています。
 - `scripts/` にビルドと検証用のスクリプト、`tests/` に配布物のテストがあります。
