@@ -1,12 +1,15 @@
 {
   "name": "miku-jtd2md-skills",
-  "version": "0.7.0",
+  "version": "0.7.1",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=22"
   },
-  "skillRuntimeArtifacts": ["runtime/miku-jtd2md-0.7.0.mjs"],
+  "skillRuntimeArtifacts": [
+    "runtime/miku-jtd2md-0.7.1.mjs",
+    "runtime/miku-jtd2md-0.7.1.jar"
+  ],
   "scripts": {
     "test": "node --test --test-concurrency=1 tests/*.test.mjs",
     "build": "npm test && npm run build:bundle:zip",

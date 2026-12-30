@@ -75,8 +75,28 @@ export function verifyRuntimeArtifact(runtimePath, expectedSha256) {
 }
 
 export function runRuntime(args, options = {}) {
-  const runtimePath = findRuntimeArtifact(options.runtimeDir);
-  return spawnSync(process.execPath, [runtimePath, ...args], {
+  const runtimeDir = options.runtimeDir ?? DEFAULT_RUNTIME_DIR;
+  let command = process.execPath;
+  let runtimeArgs = args;
+  let runtimePath;
+  if (args[0] === "--runtime") {
+    if (!["node", "java"].includes(args[1])) throw new Error("--runtime must be node or java");
+    runtimeArgs = args.slice(2);
+    if (args[1] === "java") {
+      const artifact = loadRuntimeManifest(runtimeDir).java;
+      if (!artifact || artifact.role !== "cli" || typeof artifact.file !== "string" ||
+          !/^miku-jtd2md-(\d+(?:\.\d+)+)\.jar$/.test(artifact.file) ||
+          artifact.file !== `miku-jtd2md-${artifact.version}.jar` ||
+          typeof artifact.sha256 !== "string" || !SHA256.test(artifact.sha256)) {
+        throw new Error("Invalid Java runtime manifest");
+      }
+      runtimePath = path.resolve(runtimeDir, artifact.file);
+      verifyRuntimeArtifact(runtimePath, artifact.sha256);
+      command = "java";
+    }
+  }
+  runtimePath ??= findRuntimeArtifact(runtimeDir);
+  return spawnSync(command, command === "java" ? ["-jar", runtimePath, ...runtimeArgs] : [runtimePath, ...runtimeArgs], {
     cwd: options.cwd,
     env: options.env ?? process.env,
     stdio: options.stdio ?? "inherit",
