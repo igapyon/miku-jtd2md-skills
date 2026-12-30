@@ -3,14 +3,22 @@
   "product": "miku-jtd2md",
   "upstream": {
     "repository": "https://github.com/igapyon/miku-jtd2md",
-    "release": "v0.7.0",
+    "release": "v0.7.1",
     "commit": null,
     "sourceKind": "github-release"
   },
   "executable": {
-    "file": "miku-jtd2md-0.7.0.mjs",
-    "version": "0.7.0",
+    "file": "miku-jtd2md-0.7.1.mjs",
+    "version": "0.7.1",
     "role": "cli",
-    "sha256": "5316dabcc92fb3c383b9f43f0f1984c54c2f37da1df178b57de14a6caa2f16ae"
+    "sha256": "bdec5bc5884c5009031d3942fc4ec8563bb8a750320c011dae17513fe6f79dbc"
+  },
+  "java": {
+    "repository": "https://github.com/igapyon/miku-jtd2md-java",
+    "release": "v0.7.1",
+    "file": "miku-jtd2md-0.7.1.jar",
+    "version": "0.7.1",
+    "role": "cli",
+    "sha256": "c80fd64a068b16b430064e952316a2604decc33c0a75e21b8713f1f7f0c557cd"
   }
 }

@@ -3724,7 +3724,7 @@ async function main(args) {
     console.log(help);
     return;
   }
-  const pkg = { "name": "miku-jtd2md", "version": "0.7.0" };
+  const pkg = { "name": "miku-jtd2md", "version": "0.7.1" };
   if (args.length === 1 && args[0] === "--version") {
     console.log(pkg.name, pkg.version);
     return;
